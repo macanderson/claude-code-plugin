@@ -33,7 +33,9 @@ escape_for_json() {
     printf '%s' "$s"
 }
 
-preamble=$(cat <<'PREAMBLE'
+# bash 3.2 (macOS /bin/bash) mis-parses a heredoc inside $( ) when its body
+# holds an unbalanced quote or parenthesis; read it into the variable instead.
+IFS= read -r -d '' preamble <<'PREAMBLE' || true
 The Oxagen plugin is installed and enabled for this session. The workspace
 this session is acting on is exposed as a typed, queryable knowledge graph
 over MCP, with durable agent memory layered on top.
@@ -62,7 +64,7 @@ exhaustive tool catalog lives in the `oxagen:oxagen-tool-reference` skill —
 load it on demand. Write-back conventions live in the `oxagen:dogfooding`
 skill — load it after meaningful changes.
 PREAMBLE
-)
+preamble="${preamble%$'\n'}"
 
 preamble_escaped=$(escape_for_json "$preamble")
 gate_escaped=$(escape_for_json "$gate_content")
