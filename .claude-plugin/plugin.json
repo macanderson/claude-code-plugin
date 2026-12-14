@@ -1,29 +1,29 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "oxagen",
-  "version": "0.21.6",
-  "description": "Ontology layer for AI agents. Typed, queryable knowledge graph exposed to Claude Code as MCP-native tools — every code edit, research question, incident triage, or memory lookup gets grounded in deterministic graph context instead of guessing.",
+  "version": "1.0.0",
+  "description": "Set up Oxagen from Claude Code and work with it without leaving the terminal: your queue, your workspace's steering records, cloud sandbox templates, and chat with stella, Oxagen's in-app agent.",
   "author": {
     "name": "Oxagen",
-    "email": "support@oxagen.ai",
-    "url": "https://oxagen.ai"
+    "email": "support@oxagen.sh",
+    "url": "https://oxagen.sh"
   },
-  "homepage": "https://oxagen.ai",
-  "repository": "https://github.com/oxagenai/claude-code-plugin",
-  "documentation": "https://docs.oxagen.ai/plugins/claude-code-plugin",
-  "issues": "https://github.com/oxagenai/claude-code-plugin/issues",
+  "homepage": "https://oxagen.sh",
+  "repository": "https://github.com/macanderson/claude-code-plugin",
   "license": "MIT",
-  "category": "development",
   "keywords": [
-    "ontology",
-    "knowledge-graph",
-    "mcp",
-    "memory",
-    "code-intelligence",
-    "incident-response",
-    "rag",
-    "agent-coordination",
-    "neo4j",
-    "self-improving"
-  ]
+    "oxagen",
+    "agent-governance",
+    "steering",
+    "sandboxes",
+    "work-queue",
+    "mcp"
+  ],
+  "network": {
+    "hosts": [
+      "api.oxagen.sh",
+      "app.oxagen.sh",
+      "registry.npmjs.org"
+    ]
+  }
 }

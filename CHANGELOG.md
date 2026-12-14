@@ -7,27 +7,27 @@ the parent platform release.
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-14
+
+1.0 rebuilds the plugin for Oxagen as it is today: agent governance, steering, work and cloud sandboxes. It replaces the plugin for Oxagen's earlier knowledge-graph product.
+
 ### Added
-- Repo extracted into a standalone, ejectable tree at
-  `oxagenai/claude-code-plugin`. The platform monorepo at
-  `oxagenai/oxagen-platform` continues to mirror it under
-  `plugins/oxagen-claude-code/` for internal dogfooding.
-- `.claude-plugin/marketplace.json` so the repo can be added directly via
-  `/plugin marketplace add oxagenai/claude-code-plugin`.
-- SessionStart hook now injects an `<EXTREMELY_IMPORTANT>` preamble that
-  pins three guarantees on every turn — *graph first*, *memory always
-  recalled*, *coordination respected* — covering non-coding surfaces
-  (incidents, security, customer impact, research) in addition to code.
-- `using-oxagen` routing skill rewritten to fire on memory/ops/incident
-  triggers in addition to code-edit intent.
-- `CONTRIBUTING.md` with eject + sync instructions.
-- `scripts/eject-claude-code-plugin.sh` (in the platform repo) that
-  packages this directory for push to `oxagenai/claude-code-plugin`.
+- `/oxagen:setup` and `/oxagen:doctor`. Setup installs the `oxagen` CLI, signs in and enrolls the machine with `oxagen agent enroll`. Doctor checks each part and says how to fix it.
+- Queue commands: `/oxagen:queue`, `/oxagen:work`, `/oxagen:pick-up`, `/oxagen:file-work`, `/oxagen:answer` and `/oxagen:send`.
+- `/oxagen:ask-stella`, which takes a turn with stella, Oxagen's in-app agent, and can resume a conversation started in the app.
+- Steering commands: `/oxagen:steering`, `/oxagen:new-record`, `/oxagen:import-rules`, `/oxagen:remember` and `/oxagen:wrap-up`.
+- Cloud sandbox commands: `/oxagen:sandbox-template`, `/oxagen:sandbox-run` and `/oxagen:handoff`.
+- `/oxagen:run` and `/oxagen:spend`.
+- `/oxagen:workspace`.
+- Skills: `oxagen`, `oxagen-setup`, `steering-records` and `sandbox-templates`.
 
 ### Changed
-- `plugin.json` and `marketplace.json` updated with full marketplace
-  metadata (homepage, repository, documentation, issues, license,
-  category, keywords) for Claude Code plugin marketplace submission.
+- The SessionStart hook no longer injects a routing policy into every session. On a machine that is not enrolled, it adds two sentences pointing to `/oxagen:setup`. On an enrolled machine it prints nothing, because enrollment's own hooks load the workspace's steering.
+- The manifests point to oxagen.sh, docs.oxagen.sh and this repository.
+
+### Removed
+- `.mcp.json` and its `mcp.oxagen.ai` server. Enrollment writes Oxagen's MCP server, and steering only answers through that entry. The `OXAGEN_MCP_TOKEN` variable and `~/.claude/oxagen.local.json` are no longer read.
+- The 42 knowledge-graph, memory, CI and claim commands, and the `using-oxagen`, `oxagen-tool-reference` and `dogfooding` skills. The tools they called no longer exist.
 
 ## [0.21.6] — 2026-05-12
 
