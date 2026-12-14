@@ -1,89 +1,56 @@
 #!/usr/bin/env bash
-# SessionStart hook for the Oxagen Claude Code plugin.
+# SessionStart hook for the Oxagen plugin.
 #
-# Force-loads the using-oxagen gate skill into the session as
-# additionalContext, wrapped in <EXTREMELY_IMPORTANT> tags so the agent
-# applies the routing policy on every turn before tool selection.
+# Enrollment (`oxagen agent enroll`), not this plugin, writes Oxagen's MCP
+# server and its recording and steering hooks. This hook only checks whether
+# that has happened. On an enrolled machine it prints nothing. Otherwise it
+# adds two sentences to the session, so the agent points the person to
+# /oxagen:setup instead of calling tools that are not there.
 #
-# Adds an always-on preamble that pins three guarantees:
-#   1. The Oxagen workspace is the source of truth — graph + memory.
-#   2. Memory recall is considered before any non-trivial action.
-#   3. Captured episodes/findings are written back after meaningful work.
-#
-# Pattern derived from the superpowers plugin (MIT, Jesse Vincent).
+# Keep it bash 3.2 compatible (macOS /bin/bash) and fast: it runs at every
+# session start.
 
-set -euo pipefail
+set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-
-gate_content=$(cat "${PLUGIN_ROOT}/skills/using-oxagen/SKILL.md" 2>&1 \
-    || echo "Error reading using-oxagen skill")
-
-# Escape a string for embedding inside a JSON string value.
-# Bash parameter substitution is orders of magnitude faster than a
-# character-by-character loop and avoids spawning jq for one field.
-escape_for_json() {
-    local s="$1"
-    s="${s//\\/\\\\}"
-    s="${s//\"/\\\"}"
-    s="${s//$'\n'/\\n}"
-    s="${s//$'\r'/\\r}"
-    s="${s//$'\t'/\\t}"
-    printf '%s' "$s"
+has_oxagen_entry() {
+    local file="$1"
+    [ -f "$file" ] || return 1
+    if command -v jq >/dev/null 2>&1; then
+        jq -e '.mcpServers.oxagen // empty' "$file" >/dev/null 2>&1
+    else
+        grep -q '"oxagen"[[:space:]]*:' "$file" 2>/dev/null
+    fi
 }
 
-# bash 3.2 (macOS /bin/bash) mis-parses a heredoc inside $( ) when its body
-# holds an unbalanced quote or parenthesis; read it into the variable instead.
-IFS= read -r -d '' preamble <<'PREAMBLE' || true
-The Oxagen plugin is installed and enabled for this session. The workspace
-this session is acting on is exposed as a typed, queryable knowledge graph
-over MCP, with durable agent memory layered on top.
+enrolled=0
+if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
+    has_oxagen_entry "${OXAGEN_CLOUD_CLAUDE_DIR:-$HOME/.config/oxagen/cloud-claude}/.claude.json" && enrolled=1
+fi
+has_oxagen_entry "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" && enrolled=1
+if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
+    has_oxagen_entry "${CLAUDE_PROJECT_DIR}/.mcp.json" && enrolled=1
+fi
 
-Treat Oxagen as a first-class concern on every turn — not only for code:
+[ "$enrolled" = "1" ] && exit 0
 
-1. **Graph first, guess second.** Before any non-trivial action — code edit,
-   research synthesis, incident triage, ops change, customer-impact analysis,
-   policy lookup — query the Oxagen graph (`ontology.*`, `code.*`,
-   `incident.*`, `security.*`, `workspace.*`). The graph is deterministic;
-   name-matches and prior context are not.
+if command -v oxagen >/dev/null 2>&1; then
+    state="The oxagen CLI is installed, but this machine is not enrolled"
+else
+    state="The oxagen CLI is not installed on this machine"
+fi
+context="The Oxagen plugin is installed. ${state}, so Oxagen's MCP tools and the workspace's steering records are not available in this session. If the person asks about Oxagen or runs an /oxagen command, suggest /oxagen:setup first."
 
-2. **Memory always recalled.** At the start of any task, call
-   `memory.recall` (or the routing skill's equivalent) on the intent. If a
-   procedure or episode matches, prefer it over rediscovery — that is the
-   value of memory. After meaningful work, persist what you learned with
-   `memory.remember` and `agent.record_finding` so the next session inherits
-   it.
-
-3. **Coordinate.** Other agents may be operating against the same workspace.
-   Use `agent.list_active_claims` before editing shared scope and
-   `agent.claim_work` while you hold it.
-
-The full routing policy lives in the `oxagen:using-oxagen` skill below. The
-exhaustive tool catalog lives in the `oxagen:oxagen-tool-reference` skill —
-load it on demand. Write-back conventions live in the `oxagen:dogfooding`
-skill — load it after meaningful changes.
-PREAMBLE
-preamble="${preamble%$'\n'}"
-
-preamble_escaped=$(escape_for_json "$preamble")
-gate_escaped=$(escape_for_json "$gate_content")
-session_context="<EXTREMELY_IMPORTANT>\n${preamble_escaped}\n\n--- BEGIN oxagen:using-oxagen SKILL ---\n\n${gate_escaped}\n\n--- END oxagen:using-oxagen SKILL ---\n</EXTREMELY_IMPORTANT>"
-
-# Output context injection as JSON. Match the platform's expected shape.
+# Each harness reads a different shape:
 # - Cursor sets CURSOR_PLUGIN_ROOT and reads top-level additional_context.
 # - Claude Code sets CLAUDE_PLUGIN_ROOT and reads
 #   hookSpecificOutput.additionalContext.
-# - Copilot CLI sets COPILOT_CLI=1 and reads top-level additionalContext
-#   (SDK standard).
-#
-# printf is used instead of a heredoc to avoid bash 5.3+ heredoc hangs.
+# - Others read top-level additionalContext.
+# The context holds no quote, backslash or newline, so it needs no escaping.
 if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
-    printf '{\n  "additional_context": "%s"\n}\n' "$session_context"
+    printf '{"additional_context":"%s"}\n' "$context"
 elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -z "${COPILOT_CLI:-}" ]; then
-    printf '{\n  "hookSpecificOutput": {\n    "hookEventName": "SessionStart",\n    "additionalContext": "%s"\n  }\n}\n' "$session_context"
+    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$context"
 else
-    printf '{\n  "additionalContext": "%s"\n}\n' "$session_context"
+    printf '{"additionalContext":"%s"}\n' "$context"
 fi
-
 exit 0

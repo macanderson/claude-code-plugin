@@ -1,66 +1,19 @@
 ---
-description: Persist a free-form fact as a memory episode — anchored to the active agent session and optionally a symbol.
-argument-hint: "<fact> [--outcome succeeded|failed|abandoned] [--symbol <id>] [--error-signature <sig>]"
-allowed-tools: mcp__oxagen__memory_remember
+description: "Keep something you taught the agent in this session, a correction, preference, refusal or decision, as an Oxagen lesson that can become a steering record."
+argument-hint: "<the lesson, in your words>"
+allowed-tools: mcp__oxagen__remember_lesson, Bash(git remote:*)
 ---
 
-# /oxagen:remember — store a memory episode
+# /oxagen:remember
 
-Wraps `memory.remember` (M8, SPEC §6.4). Stores a free-form fact
-as an Episode in the memory module so future `/oxagen:recall`
-calls can find it.
+Keep `$ARGUMENTS` as a lesson. With no argument, look back over this session for the times the person corrected you, refused something, stated a preference or made a decision. List them and ask which to keep.
 
-Use this after a non-trivial decision — what you tried, what
-worked, what didn't — so the next session doesn't redo the
-investigation.
+For each lesson, call `remember_lesson` with:
 
-## Steps
+- `statement`: what the person corrected, refused, preferred or decided, and why, in one or two sentences. Use their words, and name what prompted it.
+- `kind`: what the lesson would be as a steering record. Use `preference` for how they want agents to work, `procedure` for steps they want followed, `code-rule` for a rule about code, and `memory` when none fits.
+- `repos`: this repository, when the lesson is about it, as `github.com/<owner>/<name>` in lowercase.
+- `applies_to`: path globs, when the lesson is about certain files.
+- `evidence`: leave it empty unless you know the run's frame numbers.
 
-### 1 — Parse arguments
-
-- `<fact>` (required) — free-form text, 1–4096 chars.
-- `--outcome` — `succeeded` (default), `failed`, or `abandoned`.
-- `--symbol <uuid>` — optional `code.symbol` UUID the agent was
-  working on; promoted to the SPEC §6.2 cluster anchor.
-- `--error-signature <sig>` — required (alongside
-  `--outcome failed`) to participate in failure clustering.
-
-### 2 — Resolve the active session
-
-Memory writes need an active `agent.session` UUID. The plugin's
-session tooling already handles this; surface an error if no
-session is bound.
-
-### 3 — Call `memory.remember`
-
-```
-mcp__oxagen__memory_remember({
-  fact: "<fact>",
-  session_id: "<active-session-uuid>",
-  kind: "episode",
-  outcome: "<outcome>",
-  triggering_symbol_id: "<uuid-or-null>",
-  error_signature: "<sig-or-null>"
-})
-```
-
-### 4 — Confirm
-
-```
-Remembered episode <episode_id>.
-Outcome: <outcome>
-Anchor: <symbol or "none">
-```
-
-### 5 — Suggest follow-ups
-
-- "Run `/oxagen:recall <intent>` to confirm retrieval works."
-- "Run `/oxagen:procedure-for <trigger>` if a recipe exists."
-
-## Failure modes
-
-| Symptom | Fix |
-|---------|-----|
-| `no active session` | Bind one via the agent.start_session flow |
-| `fact too long` | Trim under 4096 chars |
-| Memory disabled | Run `/oxagen:memory-enable` |
+Leave out anything the repository or its docs already say. Oxagen stores the lessons when the run ends. A curator may propose them as steering records, and a person reviews that PR. To make a rule binding now, use `/oxagen:new-record`.
