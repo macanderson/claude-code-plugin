@@ -19,7 +19,7 @@ This command only reads. Never run `git fetch`. Never change a ref, the Git conf
 3. Pass each ref, remote name and path to Git as one shell word in single quotes. Write a single quote inside one as `'\''`.
 4. Some Git commands below are probes, and each step says what to do when one fails. If any other Git command fails, say which one and why, and stop.
 5. If an Oxagen tool call fails in any other way, try it once more. If it fails again, do what the step says. If the step says nothing, go on without what the call would have given. Either way, the coverage section names the call and what the review could not check because of it.
-6. If any output you need is cut off, the step says what to do. If it does not, the coverage section names the output that was cut off.
+6. Output that is cut off counts as not read. A record whose text was not read in full, or that could cover a path whose lines were not read, is never counted as followed. If output you need is cut off, the step says what to do. If it does not, the coverage section names the output that was cut off.
 
 ## 1. Find the repository
 
@@ -46,7 +46,7 @@ This command only reads. Never run `git fetch`. Never change a ref, the Git conf
 3. **With no base ref:**
    1. Probe with `git ls-remote --symref '<remote>' HEAD`. A line such as `ref: refs/heads/main HEAD` names the default branch. The next line holds the remote's latest commit on it.
    2. If the probe printed a `ref:` line, probe the remote's latest commit with `git rev-parse --verify --quiet '<commit>^{commit}'`. If it is in this clone, use it as the branch commit, and go to step 5.
-   3. Find the branch name. Take it from the `ref:` line. If there was none, probe with `git rev-parse --abbrev-ref '<remote>/HEAD'`. It prints, for example, `origin/main`, and the branch is the part after the remote's name and `/`. If there is still no name, ask the person for a base ref.
+   3. Find the branch name. Take it from the `ref:` line. If there was none, probe with `git rev-parse --abbrev-ref '<remote>/HEAD'`. It prints, for example, `origin/main`, and the branch is the part after the remote's name and `/`. If there is still no name, ask the person for a base ref, and go back to step 2 with it.
    4. Probe the tracking branch with `git rev-parse --verify --quiet 'refs/remotes/<remote>/<branch>^{commit}'`. If it exists, use its commit. Note that the review used this clone's copy of the branch, and, if the remote answered, that its commit differs from the remote's. If it does not exist, say that `git fetch '<remote>' '<branch>'` would bring it in, and stop.
    5. Run `git merge-base <branch commit> <head commit>`. If it fails, the clone is shallow or the two share no commit. Say so, suggest `git fetch --unshallow` or a base ref, and stop.
    6. Compare the commit it prints with `HEAD`.
@@ -83,14 +83,14 @@ Split the changed paths into groups, one for each reviewer. Every changed file a
 
 ## 4. Find the records
 
-Keep one table of records for the whole review. Every step below adds rows or fills them in, and the report comes only from the table. Finding a record and judging it are separate. A record is **found** when it has a row. It is **judged** when it is kept and reviewers give it verdicts.
+Keep one table of records for the whole review. Every step below adds rows or fills them in, and the report comes only from the table. Finding a record, keeping it and judging it are separate. A record is **found** when it has a row, **kept** when a reason below holds for it, and **judged** when reviewers give it verdicts.
 
 Each row is one record ID, and holds:
 
 - **Record:** the record ID, label, kind, force, source (`workspace` or `organization`) and description.
 - **Frontmatter:** `effect`, `load`, `applies_to`, `when`, `tools` and `skills`, and whether you read them from the record's file (`frontmatter: read`) or have only what search returned (`frontmatter: not read`).
 - **Found by:** the workspace files, search, or both.
-- **Kept because:** each reason the record is judged. A row with no reason is found but not judged.
+- **Kept because:** each reason the record is kept. A row with no reason is found but not kept.
 - **Text:** the record's text, or the error from reading it.
 - **Verdicts:** one for each group, from step 5.
 
@@ -99,7 +99,7 @@ When a call returns a record ID that already has a row, add what it gives to tha
 A row is kept for each of these reasons that holds:
 
 1. Its `force` is `must` or `should`.
-2. Its frontmatter was read, its `load` is `match`, and one of its `applies_to` globs matches a changed path. Note the glob and the path.
+2. Its frontmatter was read, its `load` is `match`, and one of its `applies_to` globs matches a changed path, a path not read included. Note the glob and the path.
 3. A reviewer picked it in step 5, or its picker failed.
 
 ### First search
@@ -126,17 +126,18 @@ Match a glob the way Oxagen does:
 - `*` matches any run of characters inside one folder or file name. It never matches `/`.
 - `?` matches one UTF-16 code unit that is not `/`. So it matches half of an emoji.
 - Every other character matches only itself, line breaks included. Braces, brackets and `!` have no special meaning.
+- A folder whose files could not all be listed matches a glob that could match a file inside it. Take the part of the glob before its first `*` or `?`, and the folder's path with a `/` after it. If one of the two starts with the other, the glob matches the folder. So `src/payments/**` and `**/*.ts` both match the folder `src`, and `docs/**` does not.
 
 ### More searches
 
 Search returns no globs, so a record found only by search is never kept by path.
 
-1. If `total` is more than the first search returned, call `search_steering` again for each kind it takes, one at a time, with `kinds: ["<kind>"]`, `repository` and `limit: 50`. The kinds are `business-rule`, `code-rule`, `constraint`, `procedure`, `skill`, `fact`, `preference` and `memory`. Add a row for each hit.
+1. If `total` is unknown, or more than the first search returned, call `search_steering` again for each kind it takes, one at a time, with `kinds: ["<kind>"]`, `repository` and `limit: 50`. The kinds are `business-rule`, `code-rule`, `constraint`, `procedure`, `skill`, `fact`, `preference` and `memory`. Add a row for each hit.
 2. **Records not found** is `total` less the rows, and never below zero. If it is above zero or unknown, search once for each group. Call `search_steering` with `repository`, `limit: 50`, and a `query` of words from the group's patch, under 500 characters: the names of the files, functions and topics it changes. Add a row for each hit.
 
 ### Version check after gathering
 
-Call `search_steering` with `repository` and `limit: 1` again. If a version changed since the first search, a new version was published while you gathered. Clear the table and find the records again, once. If it changes again, go on, and say in the coverage section that the records come from more than one version. If this call or the first search failed, say in the coverage section that you could not check whether the steering changed while you gathered.
+Call `search_steering` with `repository` and `limit: 1` again. If a version changed since the first search, a new version was published while you gathered. If the first search failed and this call works, search is answering again. Either way, clear the table and find the records again, once. If a version changes again, go on, and say in the coverage section that the records come from more than one version. If this call fails, or the first search fails again, say in the coverage section that you could not check whether the steering changed while you gathered.
 
 If both versions are null and no record file was parsed, the workspace has published no steering. Say so and stop. If the table is empty because calls failed, say which calls failed and that no record could be found, and stop.
 
@@ -156,7 +157,7 @@ The index is every row no reason keeps: its record ID, label, kind, force, descr
 ### Reading the records
 
 1. Read the text of each kept row that has none with `read_steering`, passing its record ID as `lineage`.
-2. If a read fails twice, write the error in the row. The record gets Can't tell in every group, with the error, and no reviewer gets it.
+2. If a read fails twice, or its text comes back cut off, write why in the row. The record is kept but not judged. It gets Can't tell in every group, with why, and no reviewer gets it.
 3. For a kept workspace constraint marked `frontmatter: not read`, take its `effect` from `get_steering_index`. Call it once for the whole review.
 
 ### The judging handoff
@@ -177,9 +178,10 @@ Start one reviewer for each pair of group and batch. Write each verdict into the
 Check every answer, from either mode:
 
 1. It names every record ID it was handed, each under one heading only, and no other record ID.
-2. Each line it cites is one it was handed: a line of its group's patch, or of a whole file it was handed. A break cites a line the change adds, or one the change deletes when the break says deleted.
+2. Every break and every Follows (touched) cites a line. Each line it cites is one it was handed: a line of its group's patch, or of a whole file it was handed. A break cites a line the change adds, or one the change deletes when the break says deleted.
 3. If an answer fails a check, is cut off, or the reviewer fails, start that reviewer once more with the same handoff.
 4. If it fails again, keep what passes. In judge mode, a record that is not named, is named under two headings, or has only cited lines that fail the check gets Can't tell for that group, with why. In pick mode, every record in its index part gets the reason "its picker failed".
+5. Then check each Follows against the globs in the row. If one of the record's globs matches a path not read in that group, change the verdict to Can't tell, and name the path.
 
 ### Files a reviewer asks for
 
@@ -195,7 +197,7 @@ A reviewer has no access to the disk. When it needs a whole file to decide, it a
 
 ### Matching changes in other groups
 
-A reviewer may say a record is Can't tell because a line needs a matching change, such as a test or a doc, that a file in another group could carry. For each such Can't tell, start one reviewer. Hand it the judging handoff with that record only, and the patches for the file that needs the change and the file named. If those two patches are over the group size, hand only the hunks the answer cites. Its verdict replaces only that one Can't tell.
+A reviewer may say a record is Can't tell because a line needs a matching change, such as a test or a doc, that a file in another group could carry. For each such Can't tell, start one reviewer. Hand it the judging handoff with that record only, and the patches for the file that needs the change and the file named. Its verdict replaces only that one Can't tell. If those two patches together are over the group size, start no reviewer. The record keeps Can't tell, with the reason that the two files are too large to judge together.
 
 ## 6. Report
 
@@ -204,10 +206,10 @@ A reviewer may say a record is Can't tell because a line needs a matching change
 Give each kept record one verdict, from its row:
 
 1. **Breaks**, if any group gives it a break that passed the check.
-2. Otherwise **Follows**, only if every group gives it Follows. It is touched if any group gives it Follows (touched).
-3. Otherwise **Can't tell**. This takes in a record some group gave no verdict, a record whose text could not be read, and a record that could cover a path not read.
+2. Otherwise **Can't tell**, if any group gives it Can't tell or no verdict. A record whose text was not read in full has Can't tell in every group.
+3. Otherwise **Follows**: every group gives it Follows. It is touched if any group gives it Follows (touched).
 
-A row with no reason to keep it was found but not judged. It gets no verdict, and the report never counts it as followed.
+A row with no reason to keep it was found but not kept. It gets no verdict, and the report never counts it as followed.
 
 ### Version check at the end
 
@@ -222,12 +224,13 @@ Start with one line that names the repository, `<base>` and `<head>`, and whethe
 3. **Follows.** How many judged records the change follows, split into the records it touches and the records it does not touch. For example: "37 judged records followed: 6 that the change touches, 31 that it does not."
 4. **Coverage.** Name each gap, or say there was none. Each count says whether it counts records found or records judged:
    - records found: how many rows, how many each source found, and the records not found;
-   - records judged: how many each reason kept, and how many in all;
-   - records found but not judged, because no reason kept them;
+   - records kept: how many each reason kept, and how many in all;
+   - records judged: how many kept records reviewers gave verdicts, and how many kept records no reviewer judged because their text was not read in full;
+   - records found but not kept, because no reason held for them;
    - whether the workspace files were read in full, in part, or not at all, and so whether their globs were checked;
    - that organization records come from search, which returns no globs, so no organization record was checked by path;
    - files that start like records but did not parse;
-   - records whose text could not be read, and index parts whose picker failed;
+   - records whose text was not read in full, records or files a reviewer could not read, and index parts whose picker failed;
    - each Oxagen call that failed twice, and what the review could not check because of it;
    - whether the steering changed during the review, or whether that could not be checked;
    - whether the remote was checked, and whether the review used this clone's copy of the default branch;

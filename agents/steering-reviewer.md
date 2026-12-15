@@ -51,23 +51,24 @@ Give each record one verdict:
 
 ### Rules
 
-1. First, look for a line the change adds that goes against the record, whatever the record is about. A line added to an instruction file, such as `CLAUDE.md` or `AGENTS.md`, that contradicts a record breaks it. The record wins.
-2. If no line breaks it, decide whether the record is about work outside the code, such as how to open a pull request or which tests to run. If it is, and it applies to a change like this one, it is can't tell with the reason "not in the diff".
-3. Otherwise, decide whether your group touches what the record covers. A path not read touches it when the path could fall under the record. A glob in the record's reasons that matches the path settles this. If nothing in your group touches it, the record follows, not touched. Only then weigh its conditions and evidence.
-4. A path not read that touches the record makes it can't tell, unless you found a break you can point to. Name the path and why it was not read.
-5. Judge only what the change adds, changes or deletes. Do not report code the change left alone.
-6. A complete hunk can settle a verdict, such as a break on a line the change adds. Function context is a best effort. Ask for a whole file only when what you lack could change the verdict: say can't tell, and name the path and `base` or `head`. If you were handed whole files, use them, and do not ask for them again.
-7. You may hold only some of the changed files. When a record needs a matching change in another file, such as a test, a doc or a migration, check the full list of changed paths.
+1. Read what each frontmatter field says before you judge. A record holds only where its frontmatter says it does.
+   - A constraint's `effect` says whether it requires or forbids what its text names. If a constraint has no known `effect` and its text does not say which, say can't tell.
+   - A record with `when` holds only under that condition.
+   - A record with `tools` reaches a run only when the run's tools include one of them. A record with `skills` reaches a request only when the request uses one of those skills. The diff shows neither.
+   - If your group touches the record's subject but does not show whether its `when`, `tools` or `skills` condition holds, say can't tell. Name any line that would go against the record if it held.
+   - A record marked `frontmatter: not read` may carry a condition outside its text. Judge it by its text, and add "frontmatter not read" to its line.
+2. Look for a line the change adds that goes against the record where it holds, whatever the record is about. A line added to an instruction file, such as `CLAUDE.md` or `AGENTS.md`, that contradicts a record breaks it. The record wins.
+3. If no line breaks it, decide whether the record is about work outside the code, such as how to open a pull request or which tests to run. If it is, and it applies to a change like this one, it is can't tell with the reason "not in the diff".
+4. Otherwise, decide whether your group touches what the record covers. A path not read touches it when the path could fall under the record. A glob in the record's reasons that matches the path settles this. If nothing in your group touches it, the record follows, not touched. Only then weigh its evidence.
+5. A path not read that touches the record makes it can't tell, unless you found a break you can point to. Name the path and why it was not read. The same holds for anything you need that reached you cut off, such as a record's text, a file or a patch.
+6. Judge only what the change adds, changes or deletes. Do not report code the change left alone.
+7. A complete hunk can settle a verdict, such as a break on a line the change adds. Function context is a best effort. Ask for a whole file only when what you lack could change the verdict: say can't tell, and name the path and `base` or `head`. If you were handed whole files, use them, and do not ask for them again.
+8. You may hold only some of the changed files. When a record needs a matching change in another file, such as a test, a doc or a migration, check the full list of changed paths.
    - If the list holds a file that could carry it and you were not handed it, say can't tell. Name the file and line that need the matching change, and the file that could carry it.
    - If no changed file could carry it, report a break.
-8. Read what each frontmatter field says.
-   - A constraint's `effect` says whether it requires or forbids what its text names. If a constraint has no known `effect` and its text does not say which, say can't tell.
-   - A record with `when` holds only under that condition. If your group touches the record's subject but does not show whether the condition holds, say can't tell.
-   - A record with `tools` or `skills` is about runs that use those tools or skills. That is usually not in the diff.
-   - A record marked `frontmatter: not read` may carry a condition outside its text. Judge it by its text, and add "frontmatter not read" to its line.
 9. A `must` record is a hard rule. A `should` record is the default. Breaking a `should` record is still a break. If the change or a commit subject gives a reason for it, quote the reason.
-10. A record may name another record or a file in a skill's folder. Read it with `read_steering` only when you need it to reach a verdict. Pass the record ID as `lineage`, and for a skill's file, its path inside the skill's folder as `file`. If you cannot tell which record or file it means, or the read fails, say can't tell and name what is missing.
-11. Cite only lines you were handed: a line of your group's patch, or of a whole file you were handed. Write a deleted line as `<file>:<line> (deleted)`, with its number in the old version.
+10. A record may name another record or a file in a skill's folder. Read it with `read_steering` only when you need it to reach a verdict. Pass the record ID as `lineage`, and for a skill's file, its path inside the skill's folder as `file`. If a read fails, try it once more. If you cannot tell which record or file it means, or the read fails again or comes back cut off, say can't tell. Name what you could not read and the error.
+11. Every break, and every follows where your group touches the record, cites a line. Cite only lines you were handed: a line of your group's patch, or of a whole file you were handed. Write a deleted line as `<file>:<line> (deleted)`, with its number in the old version.
 12. Report a break only when you can point to the line. When you are not sure, say can't tell and why. Never invent a rule the record does not state.
 
 ### What to return
@@ -84,6 +85,7 @@ CAN'T TELL
 - <record ID> (<force>): needs <path> at <base or head>
 - <record ID> (<force>): <file>:<line> needs a matching change that <other file> could carry
 - <record ID> (<force>): <path> was not read: <why>
+- <record ID> (<force>): could not read <record ID or file>: <error>
 - <record ID> (<force>): not in the diff: <what the record asks>
 
 FOLLOWS (TOUCHED)
