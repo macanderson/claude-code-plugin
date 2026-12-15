@@ -63,7 +63,7 @@ So the plugin ships no MCP server and no recording hooks. It ships skills that t
 | Command | What it does |
 |---|---|
 | `/oxagen:steering [topic \| record ID]` | Shows the published records that reach this repository or a topic, grouped by force |
-| `/oxagen:review-diff [base ref]` | Checks this branch's commits against the steering that reaches this repository before you open a pull request, and reports each record the change breaks with its file and line |
+| `/oxagen:review-diff [base ref]` | Checks this branch's commits against the steering that reaches this repository before you open a pull request. It compares `HEAD` with its merge base with the default branch, or with the base ref you give, and leaves uncommitted work out. It reports each record the change breaks with its file and line, and names anything it could not check |
 | `/oxagen:new-record <words>` | Drafts a steering record, checks it against the rules, and opens its steering PR |
 | `/oxagen:import-rules [paths]` | Turns `CLAUDE.md`, `AGENTS.md`, Cursor rules and skills into steering records through one steering PR |
 | `/oxagen:remember [lesson]` | Keeps a correction, preference or decision from this session as a lesson |

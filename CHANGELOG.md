@@ -7,13 +7,13 @@ the parent platform release.
 
 ## [Unreleased]
 
-## [1.1.0] — 2026-12-14
+## [1.1.0] - 2026-12-14
 
 ### Added
-- `/oxagen:review-diff [base ref]`. It checks a branch's commits against the workspace's published steering before a pull request opens. It gathers every `must` and `should` record that reaches the repository, every `match` record whose `applies_to` globs match a changed path, and the records whose descriptions fit the change. It reports breaks with file and line first, then the records it can't judge from the diff, then a count of the records the change follows. It changes no file.
+- `/oxagen:review-diff [base ref]`. It checks a branch's commits against the workspace's published steering before a pull request opens. It compares `HEAD` with its merge base with the remote's default branch, or with the base ref you give, and leaves uncommitted work out. It gathers the `must` and `should` records that reach the repository, the workspace's `match` records whose `applies_to` globs match a changed path, and the records whose descriptions fit the change. It reports breaks with file and line first, then the records it can't judge from the diff, then how many records the change follows. A coverage section names anything it could not check, such as organization records, whose globs no tool returns. It changes no file.
 - The `oxagen:steering-reviewer` agent, in a new `agents/` folder. `/oxagen:review-diff` hands it the diff and the records, so the judging runs in a fresh context.
 
-## [1.0.0] — 2026-12-14
+## [1.0.0] - 2026-12-14
 
 1.0 rebuilds the plugin for Oxagen as it is today: agent governance, steering, work and cloud sandboxes. It replaces the plugin for Oxagen's earlier knowledge-graph product.
 
@@ -35,7 +35,7 @@ the parent platform release.
 - `.mcp.json` and its `mcp.oxagen.ai` server. Enrollment writes Oxagen's MCP server, and steering only answers through that entry. The `OXAGEN_MCP_TOKEN` variable and `~/.claude/oxagen.local.json` are no longer read.
 - The 42 knowledge-graph, memory, CI and claim commands, and the `using-oxagen`, `oxagen-tool-reference` and `dogfooding` skills. The tools they called no longer exist.
 
-## [0.21.6] — 2026-05-12
+## [0.21.6] - 2026-05-12
 
 ### Added
 - `ontology.symbol_context` MCP registration; `/oxagen:symbol-context`
@@ -43,7 +43,7 @@ the parent platform release.
 - `code.read_symbol` `context_lines` parameter (default 5, range 0–200)
   via PR #608.
 
-## [0.21.0] — 2026-05-01
+## [0.21.0] - 2026-05-01
 
 - Initial public release of the Claude Code plugin from the platform
   monorepo. 40+ slash commands across discovery, traversal, history,
