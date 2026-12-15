@@ -1,7 +1,7 @@
 ---
 description: "Check this branch's commits against the workspace's published steering before you open a pull request. Reports each record the change breaks, with file and line."
 argument-hint: "[base ref]"
-allowed-tools: mcp__oxagen__get_published_steering, mcp__oxagen__search_steering, mcp__oxagen__read_steering, mcp__oxagen__get_steering_index, Agent, Bash(git remote), Bash(git remote get-url:*), Bash(git config --get:*), Bash(git rev-parse:*), Bash(git ls-remote:*), Bash(git merge-base:*), Bash(git --no-optional-locks status:*), Bash(git diff:*), Bash(git log:*), Bash(git show:*)
+allowed-tools: mcp__oxagen__get_published_steering, mcp__oxagen__search_steering, mcp__oxagen__read_steering, mcp__oxagen__get_steering_index, Agent, Bash(git remote), Bash(git remote get-url:*), Bash(git config --get-regexp:*), Bash(git rev-parse:*), Bash(git ls-remote:*), Bash(git merge-base:*), Bash(git --no-optional-locks status:*), Bash(git diff:*), Bash(git log:*), Bash(git show:*)
 ---
 
 # /oxagen:review-diff
@@ -18,11 +18,12 @@ This command only reads. Never run `git fetch`. Never change a ref, the Git conf
 2. If `$ARGUMENTS` holds more than one word, reply `Usage: /oxagen:review-diff [base ref]` and stop.
 3. Pass each ref, remote name and path to Git as one shell word in single quotes. Write a single quote inside one as `'\''`.
 4. Some Git commands below are probes, and each step says what to do when one fails. If any other Git command fails, say which one and why, and stop.
+5. If any output you need is cut off, the step says what to do. If it does not, say which output was cut off, and do not report a complete review.
 
 ## 1. Find the repository
 
 1. Run `git remote` to list the remotes.
-2. If it lists none, ask the person for the repository, in the form step 4 gives. Without a remote there is no default branch, so also ask for a base ref if `$ARGUMENTS` gave none. Then go to the next section.
+2. If it lists none, ask the person for the repository, in the form step 4 gives. Without a remote there is no default branch, so also ask for a base ref if `$ARGUMENTS` gave none. Then go to step 5.
 3. Pick one remote. Use only a name `git remote` listed.
    1. If the base ref starts with a listed remote's name and a `/`, such as `upstream/main`, use that remote.
    2. Otherwise, if both `origin` and `upstream` are listed and point to different repositories, ask the person which one the review is for.
@@ -30,7 +31,9 @@ This command only reads. Never run `git fetch`. Never change a ref, the Git conf
    4. Otherwise, use `origin` if it is listed, or the only remote if there is just one.
    5. Otherwise, ask the person which remote to use.
 4. Run `git remote get-url '<remote>'`. Write the repository as its host and path in lowercase, without a user name, port or `.git`. For example, `git@github.com:Acme/Payments.git` and `https://github.com/acme/payments` both become `github.com/acme/payments`. A GitLab path keeps every group, such as `gitlab.com/acme/tools/cli`. If the URL does not read this way, ask the person for the repository in this form.
-5. Probe with `git config --get 'remote.<remote>.promisor'`. If it prints `true`, this is a partial clone. Git may then download objects the diff needs into `.git/objects`. Say so, and ask the person before you go on.
+5. Probe with `git config --get-regexp '^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$'`. It lists the settings that make a partial clone, for any remote.
+   - Ignore a `promisor` line whose value Git reads as false: `false`, `no`, `off` or `0`.
+   - If any other line is left, this is a partial clone. Git may then download objects the diff needs into `.git/objects`. Say so, and ask the person before you go on.
 
 ## 2. Find the commits to compare
 
@@ -41,9 +44,9 @@ This command only reads. Never run `git fetch`. Never change a ref, the Git conf
    3. Otherwise compare that commit directly with `HEAD`.
 3. **With no base ref:**
    1. Probe with `git ls-remote --symref '<remote>' HEAD`. A line such as `ref: refs/heads/main	HEAD` names the default branch. The next line holds the remote's latest commit on it.
-   2. If the probe printed a `ref:` line, probe the remote's latest commit with `git rev-parse --verify --quiet '<commit>^{commit}'`. If it is in this clone, use it as the branch commit.
-   3. Otherwise, probe the tracking branch with `git rev-parse --verify --quiet 'refs/remotes/<remote>/<branch>^{commit}'`. Take the branch name from the `ref:` line. If there was none, take it from `git rev-parse --abbrev-ref '<remote>/HEAD'`, which prints, for example, `origin/main`; the branch is the part after the remote's name and `/`. If the tracking branch exists, use its commit. Note that the review used this clone's copy of the branch, and, if the remote answered, that its commit differs from the remote's.
-   4. If neither commit exists here, say that `git fetch '<remote>' '<branch>'` would bring the branch in, and stop. If no branch name was found, ask the person for a base ref.
+   2. If the probe printed a `ref:` line, probe the remote's latest commit with `git rev-parse --verify --quiet '<commit>^{commit}'`. If it is in this clone, use it as the branch commit, and go to step 5.
+   3. Find the branch name. Take it from the `ref:` line. If there was none, probe with `git rev-parse --abbrev-ref '<remote>/HEAD'`. It prints, for example, `origin/main`, and the branch is the part after the remote's name and `/`. If there is still no name, ask the person for a base ref.
+   4. Probe the tracking branch with `git rev-parse --verify --quiet 'refs/remotes/<remote>/<branch>^{commit}'`. If it exists, use its commit. Note that the review used this clone's copy of the branch, and, if the remote answered, that its commit differs from the remote's. If it does not exist, say that `git fetch '<remote>' '<branch>'` would bring it in, and stop.
    5. Run `git merge-base <branch commit> <head commit>`. If it fails, the clone is shallow or the two share no commit. Say so, suggest `git fetch --unshallow` or a base ref, and stop.
    6. Compare the commit it prints with `HEAD`.
 4. The steps below call the two commits `<base>` and `<head>`. Use their commit IDs, not names.
@@ -56,8 +59,9 @@ Run every `git diff` below with these flags, written `<flags>` below: `--no-rela
 2. **Changed files.** Run `git diff <flags> --name-only <base> <head>`. Git writes a path with unusual characters in double quotes, with escapes such as `\t`, `\"` and octal bytes like `\303\251`. Decode them.
 3. If the list is empty, say there are no committed changes, and whether uncommitted work was left out, and stop.
 4. **Size and subjects.** Run `git diff <flags> --numstat <base> <head>` for each file's added and deleted lines. A `-` in place of a count marks a binary file. Run `git log --oneline <base>..<head>` for the commit subjects.
-5. **The patch.** Read the patch one file at a time with `git diff <flags> --function-context <base> <head> -- ':(top,literal)<path>'`. `--function-context` tries to show each changed function whole, as it was committed. Git finds function edges by pattern, so this is a best effort.
-6. If a file's output is cut off, read it again without `--function-context`, and note that this file has plain hunks. If it is still cut off, the file is too large to review. Name it in the coverage section.
+5. If the file list or the line counts are cut off, read them again one top-level folder at a time, adding `-- ':(top,literal)<folder>'`. If one folder's list is still cut off, name the folder in the coverage section. If the commit subjects are cut off, keep the ones you have, and say so.
+6. **The patch.** Read the patch one file at a time with `git diff <flags> --function-context <base> <head> -- ':(top,literal)<path>'`. `--function-context` tries to show each changed function whole, as it was committed. Git finds function edges by pattern, so this is a best effort.
+7. If a file's output is cut off, read it again without `--function-context`, and note that this file has plain hunks. If it is still cut off, the file is too large to review. Name it in the coverage section.
 
 A binary file, a file whose mode alone changed, or a submodule whose commit changed has no lines to judge. Name each one in the coverage section.
 
@@ -71,18 +75,21 @@ Keep one entry per record ID. If the workspace and the organization both hold a 
 - every reason you kept it; and
 - its text.
 
+### First version
+
+Call `search_steering` with `repository` and `limit: 1`. Keep its `workspace_version` and `organization_version`. The version checks below compare against them.
+
 ### Workspace files
 
 1. Call `get_published_steering` with `limit: 100`. Keep the `head` it returns. Call it again with `cursor` set to `nextCursor` until `nextCursor` is null.
-2. If a page is too large to read, ask for it again with a smaller `limit`.
-3. If a page refuses its cursor because a new version was published, start again from the first page. Do this once.
-4. If the tool is missing, or a call fails in any other way, stop paging. Keep the records you parsed, and note that the workspace files were read in part or not at all. Search finds the rest.
+2. If a page is too large to read, ask for it again with a smaller `limit`. If a page of one file is still too large, stop paging as step 4 says.
+3. If a page refuses its cursor because a new version was published, drop every record you parsed and start again from the first page. Do this once. If it happens again, stop paging as step 4 says.
+4. To stop paging: keep the records you parsed, and note that the workspace files were read in part. If the tool is missing, or a call fails in any other way, do the same, or note that they were not read at all. Search finds the rest.
 5. A record file has frontmatter with `schema: steering-record/v1` and a `lineage`, which is the record ID. A file beside a skill's `SKILL.md` belongs to that skill. Skip every other file, but count each file that starts with frontmatter that does not parse.
 6. Skip a record whose `status` is not `active`, or whose `repos` is set and does not list this repository. The records left are the parsed records.
 7. Keep a parsed record for each of these reasons that holds:
    1. Its `force` is `must` or `should`.
    2. Its `load` is `match`, and one of its `applies_to` globs matches a changed path. Note the glob.
-   3. Its description fits what the change does.
 
 Match a glob the way Oxagen does:
 
@@ -96,41 +103,51 @@ Match a glob the way Oxagen does:
 
 Search finds the organization's records, and any workspace record that was not parsed.
 
-1. Call `search_steering` with only `repository` and `limit: 50`. With no words, every record that reaches this repository matches, and search returns up to 50 hits, in record ID order. Keep its `total`, `workspace_version` and `organization_version`.
+1. Call `search_steering` with only `repository` and `limit: 50`. With no words, every record that reaches this repository matches, and search returns up to 50 hits, in record ID order. Keep its `total`.
 2. If `total` is more than the hits returned, call it again for each kind it takes, one at a time, with `kinds: ["<kind>"]`, `repository` and `limit: 50`. The kinds are `business-rule`, `code-rule`, `constraint`, `procedure`, `skill`, `fact`, `preference` and `memory`.
 3. Work with every hit whose record ID is not among the parsed records. Mark each `frontmatter: not read`.
-4. Keep such a hit when its `force` is `must` or `should`, or its description fits what the change does. A hit may have no description; then judge by its label, or read it to decide. Search returns no globs, so no hit is kept by path.
-5. Search for records that fit the change. Call `search_steering` with `repository`, `limit: 50`, and a `query` of words from the change, such as commit subject words, folder names and names the diff adds. Keep each query under 500 characters. Run one query for each area the change covers, and keep hits as step 4 says.
-6. Read each kept hit with `read_steering`, passing its record ID as `lineage`. If a read fails, put the record under Can't tell with the error, and do not hand it to a reviewer.
-7. For a kept workspace constraint whose file was not parsed, call `get_steering_index` once. It gives each published workspace record's `effect`.
+4. Keep such a hit when its `force` is `must` or `should`. Search returns no globs, so no hit is kept by path.
+5. Read each kept hit with `read_steering`, passing its record ID as `lineage`. If a read fails, put the record under Can't tell with the error, and do not hand it to a reviewer.
+6. For a kept workspace constraint whose file was not parsed, call `get_steering_index` once. It gives each published workspace record's `effect`.
+
+### Version check after gathering
+
+Call `search_steering` with `repository` and `limit: 1` again. If a version changed since the first one, a new version was published while you gathered. Drop every entry and start the gathering over, once. If it changes again, go on, and say in the coverage section that the records come from more than one version.
+
+If both versions are null and no record was parsed, the workspace has published no steering. Say so and stop.
 
 ### Counts
 
-Keep two counts, and work them out again after reviewers add records:
+Keep two counts, and work them out again after reviewers report what they found:
 
-- **Search shortfall:** `total`, less the distinct record IDs the searches returned.
+- **Search shortfall:** `total`, less the distinct record IDs any search returned.
 - **Records not found:** `total`, less the distinct record IDs from the parsed records and every search together.
-
-If both versions are null and no record was parsed, the workspace has published no steering. Say so and stop.
 
 ## 5. Judge in a fresh context
 
 Do not judge the records here, where this session's work can color the verdict. Use the `oxagen:steering-reviewer` agent, started with the Agent tool. Start at most eight at a time.
 
-### Groups and batches
+### Groups
 
 1. Split the changed files into groups. Keep each group's patch under about 1,500 lines and 25,000 characters. Keep a file with its tests and docs where they fit.
 2. Split a file whose patch is over that size at its hunk headers (`@@` lines), into parts under the size. Each part is a group of its own.
-3. If the kept records' text runs past about 2,000 lines or 50,000 characters, split the records into batches.
-4. The index lists every record that reaches this repository and was not kept: its record ID, label, kind, force, description, and the frontmatter you have for it. If it runs past about 30,000 characters, split it into parts.
+3. If one hunk is still over the size, split it at line boundaries. Start each part with the hunk's header, rewritten to give the line numbers where that part starts.
 
-### Picking records from the index
+### Picking records
 
-For each group and each index part, start a reviewer in pick mode. Hand it the group's patch, the list of changed files, and the index part. It returns the record IDs whose descriptions fit the group. Read each picked record with `read_steering` if you do not have its text, and add it to the kept records with the reason "picked by a reviewer". If the index is small, skip this step and hand the index to the judging reviewers instead.
+The index lists every record that reaches this repository and was not kept: its record ID, label, kind, force, description, and the frontmatter you have for it. Its search hits come from the first search steps. If the index is empty, skip this step.
 
-### Judging
+1. If the index runs past about 30,000 characters, split it into parts.
+2. For each group and each index part, start a reviewer in pick mode. Hand it the group's patch, the list of changed files, and the index part.
+3. It returns the record IDs whose descriptions fit the group. Use the entry you have for each one. Read its text with `read_steering` if you do not have it, and add the reason "picked for a group".
 
-Start one reviewer for each pair of group and batch. If no record was kept, there is nothing to judge, but the pick step still runs. Hand each reviewer:
+### Batches
+
+After picking, split the kept records into batches of under about 2,000 lines and 50,000 characters of text. A record over that size goes in a batch of its own.
+
+### The judging handoff
+
+Every reviewer in judge mode, including the ones started later, gets the same handoff:
 
 - the repository, `<base>` and `<head>`, and whether `<base>` is a merge base;
 - every changed file with its line counts, and the commit subjects;
@@ -138,36 +155,49 @@ Start one reviewer for each pair of group and batch. If no record was kept, ther
 - each record in its batch, with every field the gathering kept; and
 - the records-not-found count.
 
-Note which record IDs each reviewer holds, for each group. A record a reviewer finds by search goes to every other group too: start a reviewer for each group that has not judged it.
+Start one reviewer for each pair of group and batch. Note which record IDs each reviewer holds, for each group.
+
+### Records a reviewer finds
+
+A reviewer may search when records were not found. It lists every hit it saw under `SEARCH HITS`, and the ones it judged.
+
+1. Add every listed hit to the counts.
+2. For each hit it judged: if you already have an entry for that record ID, use your entry. Otherwise, read its text with `read_steering`, and recover a workspace constraint's `effect` from `get_steering_index`.
+3. Start a reviewer with that entry for each group that has not judged it with your entry, the reviewer's own group included. Its verdict replaces the one the finding reviewer gave.
 
 ### Files a reviewer asks for
 
 A reviewer has no access to the disk. When it needs a whole file to decide, it asks for a path at `base` or `head`.
 
-1. Accept only `base` or `head`, and use the commit ID you verified for it. Accept only a path relative to the repository root, with no `..` part. Otherwise, keep the record under Can't tell with the reason "bad file request".
-2. Probe with `git show '<commit>:<path>'`.
-3. If Git says the path does not exist at that commit, pass that on as a fact: "absent at `<base>`".
-4. If the file is over about 25,000 characters, or the read fails another way, keep the record under Can't tell with the reason.
-5. Otherwise, start one more reviewer with the record, every field the gathering kept, the same group's patch, and the files you read. Do this once per record and group.
+1. Accept only `base` or `head`, and use the commit ID you verified for it.
+2. Accept only a path relative to the repository root. It must not be empty, must not start with `/`, and must have no `.` or `..` part.
+3. If a request fails either check, keep the record under Can't tell with the reason "bad file request".
+4. Probe with `git show '<commit>:<path>'`.
+5. If Git says the path does not exist at that commit, pass that on as a fact, naming the side the reviewer asked for: "absent at base" or "absent at head".
+6. If the file is over about 25,000 characters, or the read fails another way, keep the record under Can't tell with the reason.
+7. Otherwise, start one more reviewer with the judging handoff, that record only, and the files you read. Do this once per record and group.
 
 ## 6. Report
 
 ### Checking the answers
 
-1. Check each reviewer's answer against the record IDs it held. If a record is missing, or a reviewer failed or its answer was cut off, run that reviewer once more.
-2. If a record still has no verdict for a group, count it as can't tell for that group, and say why.
-3. Each reviewer started later, for a file request, a record found by search, or a merge below, gets the same check and the same one retry.
+1. Check each reviewer's answer against the record IDs it held.
+2. Check each break it cites. The file must be in its group, and the line must be an added line in the patch, or a deleted line when the break says deleted.
+3. If a record is missing, a break fails that check, a reviewer failed, or its answer was cut off, run that reviewer once more.
+4. If a record still has no verdict for a group, or its break still fails the check, count it as can't tell for that group, and say why.
+5. A record ID a reviewer was not handed counts only if it went through the steps for records a reviewer finds.
+6. Every reviewer started later gets the same checks and the same one retry.
 
 ### Merging the verdicts
 
 Merge per record, over every group:
 
-1. For each can't tell that names a file in another group that could carry a matching change, such as a test or a doc, start one reviewer. Hand it the record with every field the gathering kept, the patches for the file that needs the change and the file named, and the full list of changed files. Its verdict replaces only that one can't tell.
+1. For each can't tell that names a file in another group that could carry a matching change, such as a test or a doc, start one reviewer. Hand it the judging handoff, that record only, and the patches for the file that needs the change and the file named. If those two patches are over the group size, hand only the hunks each answer cites. Its verdict replaces only that one can't tell.
 2. Then give the record one verdict. A break that cites a line, in any group, makes it a break. Otherwise, a can't tell in any group makes it can't tell. Otherwise, the change follows it.
 
-### Version check
+### Version check at the end
 
-After every reviewer is done, call `search_steering` with `repository` and `limit: 1`. If you read every workspace file page, also call `get_published_steering` with `limit: 1`. If `workspace_version`, `organization_version` or `head` changed since the gathering, say in the coverage section that the steering changed during the review.
+After every reviewer is done, call `search_steering` with `repository` and `limit: 1`. If you read every workspace file page, also call `get_published_steering` with `limit: 1`. If `workspace_version`, `organization_version` or `head` differs from the first, say in the coverage section that the steering changed during the review.
 
 ### Writing the report
 
@@ -185,7 +215,8 @@ Start with one line that names the repository, `<base>` and `<head>`, and whethe
    - records that failed to read, or that no reviewer gave a verdict;
    - whether the steering changed during the review;
    - whether the remote was checked, and whether the review used this clone's copy of the default branch;
-   - whether uncommitted work was left out; and
+   - whether uncommitted work was left out;
+   - any list or output that was cut off; and
    - files no reviewer received, and files with plain hunks: files too large to review, binary files, files whose mode alone changed, and submodules.
 
 When the coverage section names a gap, do not say the change follows the steering. Say what the review checked and what it could not.
