@@ -4,12 +4,12 @@
 # Enrollment (`oxagen agent enroll`), not this plugin, writes Oxagen's MCP
 # server and its recording and steering hooks. This hook only checks whether
 # that has happened for the harness that runs it. On an enrolled machine it
-# prints nothing. Otherwise it adds two sentences to the session, so the agent
-# points the person to setup instead of calling tools that are not there.
+# prints nothing. Otherwise it adds a short setup hint to the session, so the
+# agent points the person to setup instead of calling tools that are not there.
 #
 # Usage: session-start [claude-code | codex | cursor]
 # Each plugin's hooks file names its harness. With no argument, the hook
-# guesses from the environment, as versions before the argument did.
+# guesses from the environment.
 #
 # The source of this file is hooks/session-start in
 # macanderson/claude-code-plugin. The Cursor plugin (macanderson/cursor-plugin)
@@ -25,6 +25,9 @@ harness="${1:-}"
 if [ -z "$harness" ]; then
     if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
         harness=cursor
+    elif [ -n "${PLUGIN_ROOT:-}" ]; then
+        # Codex sets PLUGIN_ROOT, and CLAUDE_PLUGIN_ROOT too for compatibility.
+        harness=codex
     elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -z "${COPILOT_CLI:-}" ]; then
         harness=claude-code
     else
@@ -32,23 +35,61 @@ if [ -z "$harness" ]; then
     fi
 fi
 
-# True when a JSON config file has an `oxagen` server under mcpServers.
+# An enrolled `oxagen` server starts Oxagen's local shim (a `command`) or
+# dials the collector on this machine (a loopback `url`). A server someone
+# added by hand for the hosted mcp.oxagen.sh, or the 0.x plugin's
+# mcp.oxagen.ai, has a remote url and serves no steering, so it does not count.
+LOOPBACK_URL='^https?://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)'
+
+# True when a JSON config file has an enrolled `oxagen` server under
+# mcpServers. Uses jq, else node. With neither, any `oxagen` server object
+# counts.
 has_oxagen_entry() {
     local file="$1"
     [ -f "$file" ] || return 1
     if command -v jq >/dev/null 2>&1; then
-        jq -e '.mcpServers.oxagen // empty' "$file" >/dev/null 2>&1
+        jq -e --arg re "$LOOPBACK_URL" '
+            .mcpServers.oxagen
+            | objects
+            | select(.command != null or ((.url // "") | test($re)))
+        ' "$file" >/dev/null 2>&1
+    elif command -v node >/dev/null 2>&1; then
+        node -e '
+            const fs = require("fs");
+            let entry;
+            try {
+                entry = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))?.mcpServers?.oxagen;
+            } catch {
+                process.exit(1);
+            }
+            const ok = entry !== null && typeof entry === "object" &&
+                (entry.command != null || new RegExp(process.argv[2]).test(entry.url ?? ""));
+            process.exit(ok ? 0 : 1);
+        ' "$file" "$LOOPBACK_URL" >/dev/null 2>&1
     else
-        grep -q '"oxagen"[[:space:]]*:' "$file" 2>/dev/null
+        grep -q '"oxagen"[[:space:]]*:[[:space:]]*{' "$file" 2>/dev/null
     fi
 }
 
 # True when Codex's config.toml has the [mcp_servers.oxagen] table that
-# `oxagen agent enroll --harness codex` writes.
+# `oxagen agent enroll --harness codex` writes, with a command or a loopback
+# url in it.
 has_codex_entry() {
     local file="$1"
     [ -f "$file" ] || return 1
-    grep -Eq '^[[:space:]]*\[[[:space:]]*mcp_servers\.("oxagen"|oxagen)[[:space:]]*\]' "$file" 2>/dev/null
+    OXAGEN_LOOPBACK_URL="$LOOPBACK_URL" awk '
+        /^[[:space:]]*\[/ {
+            inside = ($0 ~ /^[[:space:]]*\[[[:space:]]*mcp_servers\.("oxagen"|oxagen)[[:space:]]*\]/)
+            next
+        }
+        inside && /^[[:space:]]*command[[:space:]]*=/ { found = 1 }
+        inside && /^[[:space:]]*url[[:space:]]*=/ {
+            value = $0
+            sub(/^[^=]*=[[:space:]]*["\047]?/, "", value)
+            if (value ~ ENVIRON["OXAGEN_LOOPBACK_URL"]) found = 1
+        }
+        END { exit found ? 0 : 1 }
+    ' "$file" 2>/dev/null
 }
 
 enrolled=0
@@ -59,19 +100,22 @@ case "$harness" in
         ;;
     cursor)
         label="Cursor"
-        # Enrollment writes mcp.json beside Cursor's user hooks.json: in
-        # CURSOR_CONFIG_DIR when it is set, in XDG_CONFIG_HOME/cursor on Linux,
-        # and in ~/.cursor.
-        if [ -n "${CURSOR_CONFIG_DIR:-}" ]; then
-            has_oxagen_entry "${CURSOR_CONFIG_DIR}/mcp.json" && enrolled=1
-        fi
-        if [ -n "${XDG_CONFIG_HOME:-}" ] && [ "$(uname -s 2>/dev/null)" != "Darwin" ]; then
-            has_oxagen_entry "${XDG_CONFIG_HOME}/cursor/mcp.json" && enrolled=1
-        fi
-        has_oxagen_entry "$HOME/.cursor/mcp.json" && enrolled=1
-        # Not the project's .cursor/mcp.json: enrollment never writes there,
-        # and the 0.x installer left an oxagen server there that has no
+        # Enrollment writes mcp.json into one folder, the one Oxagen resolves
+        # as Cursor's config folder: CURSOR_CONFIG_DIR when it is set, else
+        # XDG_CONFIG_HOME/cursor when that is set and this is not macOS or
+        # Windows, else ~/.cursor. It never writes the project's
+        # .cursor/mcp.json, where the 0.x installer left a server with no
         # steering.
+        cursor_dir="$HOME/.cursor"
+        if [ -n "${CURSOR_CONFIG_DIR:-}" ]; then
+            cursor_dir="$CURSOR_CONFIG_DIR"
+        elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
+            case "$(uname -s 2>/dev/null)" in
+                Darwin | MINGW* | MSYS* | CYGWIN*) ;;
+                *) cursor_dir="$XDG_CONFIG_HOME/cursor" ;;
+            esac
+        fi
+        has_oxagen_entry "$cursor_dir/mcp.json" && enrolled=1
         ;;
     *)
         label=""
