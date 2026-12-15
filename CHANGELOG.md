@@ -10,8 +10,8 @@ the parent platform release.
 ## [1.2.0] — 2026-12-14
 
 ### Added
-- A status line that names the active workspace and counts what waits on you there, such as `oxagen acme/payments · 3 waiting`. The plugin's mod adds it after your own status line in Claude Code 2.1.287 or later, so the plugin writes nothing to `~/.claude/settings.json`. The line comes from a cache file that a background process refreshes at most once a minute. It stays hidden when the CLI is missing, you are signed out, or the machine is not enrolled.
-- `/oxagen:statusline`, which shows the line or why it is hidden, and turns it on or off.
+- A status line that names the active workspace and counts what waits on you there, such as `oxagen acme/payments · 3 waiting`. The plugin's mod adds it after your own status line in Claude Code 2.1.287 or later, so the plugin writes nothing to `~/.claude/settings.json`. The line comes from a cache file. When the cache is more than a minute old, a background process asks Oxagen again, with 5 seconds for each `oxagen` command. The line stays hidden when the CLI is missing, you are signed out, or the machine is not enrolled.
+- `/oxagen:statusline`, which asks Oxagen right away and shows the line or why it is hidden. It also turns the line on or off.
 
 ## [1.0.0] — 2026-12-14
 

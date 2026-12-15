@@ -35,11 +35,11 @@ So the plugin ships no MCP server and no recording hooks. It ships skills that t
 
 The plugin adds a line such as `oxagen acme/payments · 3 waiting` after your own status line in Claude Code. It names the workspace the `oxagen` CLI works in and counts what waits on you there: approvals, agent questions, work in review, ready work assigned to you and steering suggestions. With no status line of your own, Oxagen's line is the whole status line.
 
-- **The line comes from a cache file.** A background process asks Oxagen at most once a minute, with a 5-second limit, so the status line never waits on the network.
-- **The line stays hidden when there is nothing to show.** That happens when the CLI is missing, you are signed out, or this machine is not enrolled in the workspace.
+- **The line comes from a cache file, so the status line never waits on the network.** When the cache is more than a minute old, a background process asks Oxagen again. It gives each of its two `oxagen` commands 5 seconds. If Oxagen is slow, the last count for the same workspace stays for up to 10 minutes.
+- **The line stays hidden when there is nothing to show.** That happens when the CLI is missing, you are signed out, this machine is not enrolled in the workspace, or you turned the line off.
 - **The plugin writes nothing to your settings.** It draws the line through its mod, plugin code that runs inside Claude Code, so your `statusLine` setting stays as it is. This needs Claude Code 2.1.287 or later, in a terminal.
 
-Run `/oxagen:statusline` to see the line, or why it is hidden. `/oxagen:statusline off` hides it, and `/oxagen:statusline on` shows it again.
+Run `/oxagen:statusline` to see the line, or why it is hidden. It asks Oxagen right away, so it can take up to 30 seconds. `/oxagen:statusline off` hides the line, and `/oxagen:statusline on` shows it again.
 
 ## Commands
 

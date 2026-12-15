@@ -22,6 +22,8 @@ const FIRST_RETRY_MS = 3_000;
 
 /** The line to add, or an empty string to add nothing. */
 let line = "";
+/** The plugin's data folder, which keeps the person's on or off choice. */
+let dataDir = "";
 /** The timer that reads the line, kept so a second session.start replaces it. */
 let timer;
 let isReading = false;
@@ -31,19 +33,21 @@ async function readLine($) {
   if (isReading) return;
   isReading = true;
   try {
-    // The script keeps the on or off choice in the plugin's data folder.
-    let dataDir = "";
-    try {
-      dataDir = (await $.process.hookEnv()).CLAUDE_PLUGIN_DATA ?? "";
-    } catch {
-      // No data folder: the script treats the line as on.
+    // The script reads the on or off choice from the plugin's data folder.
+    // Without the folder the mod cannot tell whether the person turned the
+    // line off, so it shows nothing.
+    if (!dataDir) dataDir = (await $.process.hookEnv()).CLAUDE_PLUGIN_DATA ?? "";
+    if (!dataDir) {
+      setLine($, "");
+      return;
     }
-    const argv = ["node", `${$.plugin.root}/scripts/statusline.mjs`];
-    if (dataDir) argv.push("--data-dir", dataDir);
-    const { exitCode, stdout } = await $.process.run(argv, { timeoutMs: SCRIPT_TIMEOUT_MS });
+    const { exitCode, stdout } = await $.process.run(
+      ["node", `${$.plugin.root}/scripts/statusline.mjs`, "--data-dir", dataDir],
+      { timeoutMs: SCRIPT_TIMEOUT_MS },
+    );
     setLine($, exitCode === 0 ? (stdout.split(/\r?\n/)[0] ?? "").trim() : "");
   } catch {
-    // node is missing, or the script ran too long.
+    // No data folder, node is missing, or the script ran too long.
     setLine($, "");
   } finally {
     isReading = false;
@@ -58,23 +62,31 @@ function setLine($, next) {
 }
 
 /**
- * The person's status line with Oxagen's line after it: on the same row when
- * both fit, or on a row of its own. Claude Code cuts a row at the terminal's
- * edge, so a joined row that is too wide would lose Oxagen's line.
+ * The person's status line with Oxagen's line after it, or undefined to leave
+ * their status line as it is.
+ *
+ * Oxagen's line goes on their last row when both fit, or on a row of its own.
+ * Claude Code cuts a row at the terminal's edge, and cuts a changed status
+ * line at `maxRows` rows. So when neither fits, the mod adds nothing: their
+ * own rows are never cut to make room.
  */
-function withOxagen(theirs, ours, columns) {
-  if (!theirs) return ours;
+function withOxagen(theirs, ours, columns, maxRows) {
+  const rowLimit = typeof maxRows === "number" ? maxRows : 1;
+  if (!theirs) return rowLimit >= 1 ? ours : undefined;
   // Their own command already prints Oxagen's line.
-  if (theirs.includes(ours)) return theirs;
+  if (theirs.includes(ours)) return undefined;
   const rows = theirs.replace(/\n+$/, "").split("\n");
   const joined = `${rows[rows.length - 1]} · ${ours}`;
   // Claude Code leaves four columns for its own spacing.
-  if (typeof columns === "number" && width(joined) <= columns - 4) {
+  if (rows.length <= rowLimit && typeof columns === "number" && width(joined) <= columns - 4) {
     rows[rows.length - 1] = joined;
-  } else {
-    rows.push(ours);
+    return rows.join("\n");
   }
-  return rows.join("\n");
+  if (rows.length < rowLimit) {
+    rows.push(ours);
+    return rows.join("\n");
+  }
+  return undefined;
 }
 
 /** Characters that take two columns in a terminal: wide East Asian script and emoji. */
@@ -104,7 +116,7 @@ export function register(on) {
   });
 
   on("ui.render", { component: "StatusLine" }, ($, e, next) => {
-    if (!line) return next(e);
-    return next({ ...e, props: { ...e.props, text: withOxagen(e.props.text, line, e.props.columns) } });
+    const text = line ? withOxagen(e.props.text, line, e.props.columns, e.props.maxRows) : undefined;
+    return text === undefined ? next(e) : next({ ...e, props: { ...e.props, text } });
   });
 }
