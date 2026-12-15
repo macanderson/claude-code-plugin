@@ -10,10 +10,12 @@ the parent platform release.
 ## [1.1.0] - 2026-12-14
 
 ### Added
-- `/oxagen:review-diff [base ref]` checks a branch's commits against the workspace's published steering before a pull request opens. With no base ref, it compares `HEAD` with its merge base with the remote's default branch, as a pull request does. A base ref you give is compared with `HEAD` as it is. Uncommitted work is left out.
-- The review covers the workspace's `must` and `should` records that reach the repository, its `match` records whose `applies_to` globs match a changed path, and records whose descriptions fit the change. Organization records come from search, which returns at most 50 at a time and no globs.
-- The report lists breaks with file and line, then the records the diff can't settle, then how many records the change follows. A coverage section names everything the review could not check. The command changes no file.
-- The `oxagen:steering-reviewer` agent, in a new `agents/` folder. `/oxagen:review-diff` hands it the diff and the records, so the judging runs in a fresh context.
+- `/oxagen:review-diff [base ref]` checks a branch's commits against the workspace's published steering before a pull request opens.
+  - With no base ref, it compares `HEAD` with its merge base with the remote's default branch, as a pull request does. If you give a base ref, it compares that commit directly with `HEAD`. Uncommitted work is left out.
+  - It reviews the workspace's `must` and `should` records that reach the repository. It adds the workspace's `match` records whose `applies_to` globs match a changed path, and records whose descriptions fit the change.
+  - Organization records come from search. Search returns at most 50 records a call and no globs, so organization records are never checked by path.
+  - The report lists breaks with file and line, then the records the diff can't settle, then how many records the change follows. A coverage section names what the review could not check. The command changes no file.
+- The `oxagen:steering-reviewer` agent, in a new `agents/` folder. `/oxagen:review-diff` hands it the diff and the records, so the judging runs in a fresh context. It reads no file on disk.
 
 ## [1.0.0] — 2026-12-14
 

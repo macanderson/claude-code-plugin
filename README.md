@@ -101,7 +101,7 @@ The skills name tools without a harness prefix and hold no Claude Code-specific 
 
 | Agent | What it does |
 |---|---|
-| `oxagen:steering-reviewer` | Judges a diff against the steering records `/oxagen:review-diff` hands it. It runs in a context of its own, so the session that wrote the change does not grade it. It changes no file |
+| `oxagen:steering-reviewer` | Judges a diff against the steering records `/oxagen:review-diff` hands it. It runs in a context of its own, so the session that wrote the change does not grade it. It reads no file on disk and changes none |
 
 ## Layout
 
