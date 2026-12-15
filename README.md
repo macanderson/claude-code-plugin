@@ -29,7 +29,17 @@ Enrollment, not this plugin, connects Claude Code to Oxagen. `oxagen agent enrol
 - **Enrollment wraps every harness the same way.** Claude Code, Codex, Cursor and Stella all get the same server and hooks, and `oxagen agent status` checks and repairs them.
 - **A second copy would duplicate everything.** If the plugin shipped the server too, you would get two `oxagen` servers with the same tools under different names, and every run would be recorded twice.
 
-So the plugin ships no MCP server and no recording hooks. It ships skills that teach Claude how Oxagen works, commands that drive the tools enrollment provides, and one SessionStart check. On a machine that is not enrolled yet, that check tells Claude to suggest `/oxagen:setup`. On an enrolled machine it prints nothing.
+So the plugin ships no MCP server and no recording hooks. It ships skills that teach Claude how Oxagen works, commands that drive the tools enrollment provides, one SessionStart check, and a status line. On a machine that is not enrolled yet, that check tells Claude to suggest `/oxagen:setup`. On an enrolled machine it prints nothing.
+
+## Status line
+
+The plugin adds a line such as `oxagen acme/payments · 3 waiting` after your own status line in Claude Code. It names the workspace the `oxagen` CLI works in and counts what waits on you there: approvals, agent questions, work in review, ready work assigned to you and steering suggestions. With no status line of your own, Oxagen's line is the whole status line.
+
+- **The line comes from a cache file.** A background process asks Oxagen at most once a minute, with a 5-second limit, so the status line never waits on the network.
+- **The line stays hidden when there is nothing to show.** That happens when the CLI is missing, you are signed out, or this machine is not enrolled in the workspace.
+- **The plugin writes nothing to your settings.** It draws the line through its mod, plugin code that runs inside Claude Code, so your `statusLine` setting stays as it is. This needs Claude Code 2.1.287 or later, in a terminal.
+
+Run `/oxagen:statusline` to see the line, or why it is hidden. `/oxagen:statusline off` hides it, and `/oxagen:statusline on` shows it again.
 
 ## Commands
 
@@ -40,6 +50,7 @@ So the plugin ships no MCP server and no recording hooks. It ships skills that t
 | `/oxagen:setup [token]` | Installs the CLI, signs in, picks the workspace, enrolls this machine, and checks the result |
 | `/oxagen:doctor` | Checks the CLI, the sign-in, the enrollment, the MCP server and steering, and says how to fix each failure |
 | `/oxagen:workspace [org/workspace]` | Shows the workspace this machine reports to, or switches to another one |
+| `/oxagen:statusline [on \| off]` | Shows the status line's count, or why it is hidden, and turns the line on or off |
 
 ### Your queue
 
@@ -105,9 +116,12 @@ The skills name tools without a harness prefix and hold no Claude Code-specific 
 commands/             one file per /oxagen: command
 skills/               the four skills above
 hooks/
-  hooks.json          registers the SessionStart check
+  hooks.json          registers the SessionStart check and the status line mod
+  register.mjs        the mod that adds Oxagen's line to the status line
   session-start       prints a setup hint on a machine that is not enrolled
   run-hook.cmd        runs the hook with bash on macOS, Linux and Windows
+scripts/
+  statusline.mjs      prints the status line text from its cache and refreshes the cache
 ```
 
 ## Upgrading from 0.x
