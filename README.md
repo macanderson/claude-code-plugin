@@ -63,7 +63,7 @@ So the plugin ships no MCP server and no recording hooks. It ships skills that t
 | Command | What it does |
 |---|---|
 | `/oxagen:steering [topic \| record ID]` | Shows the published records that reach this repository or a topic, grouped by force |
-| `/oxagen:review-diff [base ref]` | Checks this branch's commits against the steering that reaches this repository before you open a pull request. It compares `HEAD` with its merge base with the default branch, or with the base ref you give, and leaves uncommitted work out. It reports each record the change breaks with its file and line, and names anything it could not check |
+| `/oxagen:review-diff [base ref]` | Checks this branch's commits against the steering that reaches this repository before you open a pull request. It reports each record the change breaks, with its file and line, and names what it could not check. With no base ref, it compares `HEAD` with its merge base with the default branch. It leaves uncommitted work out |
 | `/oxagen:new-record <words>` | Drafts a steering record, checks it against the rules, and opens its steering PR |
 | `/oxagen:import-rules [paths]` | Turns `CLAUDE.md`, `AGENTS.md`, Cursor rules and skills into steering records through one steering PR |
 | `/oxagen:remember [lesson]` | Keeps a correction, preference or decision from this session as a lesson |
@@ -101,7 +101,7 @@ The skills name tools without a harness prefix and hold no Claude Code-specific 
 
 | Agent | What it does |
 |---|---|
-| `oxagen:steering-reviewer` | Judges a diff against the steering records `/oxagen:review-diff` hands it, in a context of its own, so the session that wrote the change does not grade it. It reads files and changes none |
+| `oxagen:steering-reviewer` | Judges a diff against the steering records `/oxagen:review-diff` hands it. It runs in a context of its own, so the session that wrote the change does not grade it. It changes no file |
 
 ## Layout
 
