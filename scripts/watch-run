@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# Watch one Oxagen sandbox run for /oxagen:watch-run.
+#
+# Claude Code starts this as a background command and wakes the session when
+# it exits, so the session makes no model calls while the run works. Every 30
+# seconds it reads the run with `oxagen sandbox show <run> --json`. Once the
+# run has a run ID (tse_...), it also reads the run's open questions and
+# pending tool-call approvals with `oxagen mcp call`. `sandbox show` names a
+# question only after the run pauses on it, and it never names an approval.
+#
+# It prints one line and exits as soon as one of these holds:
+#
+#   ended      the run stopped or failed
+#   paused     the run paused, and waitingOn says why
+#   question   the run asked a question
+#   approval   a tool call in the run waits for a person's approval
+#   accounts   the run waits on its model accounts' usage limits, or on repair
+#   changed    the run is in a state this script does not know
+#   timeout    the deadline passed, 4 hours after the start by default
+#   error      the run could not be read: a refusal, or 5 failed reads in a row
+#
+# The line is key=value pairs, for the agent that started the watch:
+#
+#   oxagen-watch outcome=question sandbox=sbx_... run=tse_... state=running ...
+#
+# Usage:
+#   watch-run <sbx_...|tse_...> [--workspace-slug <slug>] [--until <unix seconds>]
+#
+# The workspace defaults to OXAGEN_WORKSPACE. --until lets the agent start the
+# watch again with the same deadline after Claude Code stopped it.
+#
+# Needs the oxagen CLI and Node.js, which the CLI needs too. Keep it bash 3.2
+# compatible (macOS /bin/bash). It only reads: it never resumes, steers,
+# answers, approves or stops anything.
+
+set -u
+
+INTERVAL=30
+DEFAULT_HOURS=4
+MAX_FAILURES=5
+
+run=""
+workspace="${OXAGEN_WORKSPACE:-}"
+until_at=""
+start_at=$(date +%s)
+
+sandbox_id="-"
+run_id="-"
+state="-"
+waiting_on="-"
+account_wait="-"
+accounts_free_at="-"
+end_reason="-"
+resuming="no"
+questions="-"
+approvals="-"
+message=""
+
+# One line for the agent, then exit. Exit 1 for error, 0 for the rest.
+finish() {
+    local outcome="$1" now watched
+    now=$(date +%s)
+    watched=$(((now - start_at) / 60))
+    printf 'oxagen-watch outcome=%s sandbox=%s run=%s state=%s waitingOn=%s accountWait=%s accountsFreeAt=%s endReason=%s questions=%s approvals=%s watchedMinutes=%s' \
+        "$outcome" "$sandbox_id" "$run_id" "$state" "$waiting_on" "$account_wait" \
+        "$accounts_free_at" "$end_reason" "$questions" "$approvals" "$watched"
+    if [ -n "$message" ]; then
+        printf ' message="%s"' "$message"
+    fi
+    printf '\n'
+    [ "$outcome" = "error" ] && exit 1
+    exit 0
+}
+
+refuse() {
+    message="$1"
+    finish error
+}
+
+# Reads JSON on stdin. Mode `run` prints the fields of `sandbox show --json`.
+# Mode `count` prints how many items an `mcp call` list answered. Mode
+# `error` prints the code and message of the CLI's JSON error line. Values
+# are cleaned to safe characters before the shell sees them.
+NODE_PARSE='
+const mode = process.argv[1];
+let text = "";
+process.stdin.on("data", (d) => (text += d)).on("end", () => {
+  const clean = (v) =>
+    v === null || v === undefined || v === ""
+      ? "-"
+      : String(v).replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 80);
+  let json;
+  try {
+    json = JSON.parse(text.trim().split("\n").pop());
+  } catch {
+    try { json = JSON.parse(text); } catch { process.exit(3); }
+  }
+  if (mode === "run") {
+    const r = json && json.run;
+    if (!r || typeof r.state !== "string") process.exit(3);
+    const w = r.accountWait || null;
+    const fields = [
+      r.sandboxId, r.runId, r.state, r.waitingOn,
+      w && w.state, w && w.nextEligibleAt, r.endReason,
+      r.resuming === true ? "yes" : "no",
+    ];
+    process.stdout.write(fields.map(clean).join(" ") + "\n");
+  } else if (mode === "count") {
+    if (!json || json.isError === true) process.exit(3);
+    let body = json.structuredContent;
+    if (!body && Array.isArray(json.content) && json.content[0]) {
+      try { body = JSON.parse(json.content[0].text); } catch { process.exit(3); }
+    }
+    if (!body || !Array.isArray(body.items)) process.exit(3);
+    process.stdout.write(String(body.items.length) + "\n");
+  } else if (mode === "error") {
+    const code = json && (json.code || (json.error && json.error.code));
+    const said = json && (json.message || (json.error && json.error.message));
+    const words = String(said || "")
+      .replace(/"/g, String.fromCharCode(39))
+      .replace(/[\\\r\n\t]/g, " ")
+      .slice(0, 300);
+    process.stdout.write(clean(code) + " " + words + "\n");
+  } else {
+    process.exit(2);
+  }
+});
+'
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --workspace-slug)
+            [ $# -ge 2 ] || refuse "--workspace-slug needs a value."
+            workspace="$2"
+            shift 2
+            ;;
+        --until)
+            [ $# -ge 2 ] || refuse "--until needs a value."
+            until_at="$2"
+            shift 2
+            ;;
+        -*)
+            refuse "Unknown option $1. Usage: watch-run <run> [--workspace-slug <slug>] [--until <unix seconds>]"
+            ;;
+        *)
+            [ -z "$run" ] || refuse "Name one run."
+            run="$1"
+            shift
+            ;;
+    esac
+done
+
+[[ "$run" =~ ^(sbx|tse)_[0-9a-z]+$ ]] ||
+    refuse "Name the run by its sandbox ID (sbx_...) or its run ID (tse_...)."
+[ -n "$workspace" ] ||
+    refuse "Name the run's workspace with --workspace-slug or OXAGEN_WORKSPACE."
+[[ "$workspace" =~ ^[a-z0-9][a-z0-9-]*$ ]] ||
+    refuse "The workspace slug takes lowercase letters, digits and hyphens."
+if [ -z "$until_at" ]; then
+    until_at=$((start_at + DEFAULT_HOURS * 3600))
+fi
+[[ "$until_at" =~ ^[0-9]+$ ]] || refuse "--until takes a time in Unix seconds."
+command -v oxagen >/dev/null 2>&1 ||
+    refuse "The oxagen CLI is not on PATH. Run /oxagen:setup."
+command -v node >/dev/null 2>&1 ||
+    refuse "Node.js is not on PATH. The oxagen CLI needs it too."
+
+case "$run" in
+    sbx_*) sandbox_id="$run" ;;
+    tse_*) run_id="$run" ;;
+esac
+
+err_file=$(mktemp "${TMPDIR:-/tmp}/oxagen-watch.XXXXXX") || refuse "Could not make a temporary file."
+trap 'rm -f "$err_file"' EXIT
+
+# How many items one MCP list tool answers for the run, or a failed status.
+count_items() {
+    local out
+    out=$(oxagen mcp call "$1" --timeout-ms 30000 --input "$2" 2>"$err_file") || return 1
+    printf '%s' "$out" | node -e "$NODE_PARSE" count
+}
+
+read_failures=0
+check_failures=0
+
+while :; do
+    now=$(date +%s)
+    if [ "$now" -ge "$until_at" ]; then
+        finish timeout
+    fi
+
+    if out=$(oxagen sandbox show "$run" --json --workspace-slug "$workspace" 2>"$err_file") &&
+        fields=$(printf '%s' "$out" | node -e "$NODE_PARSE" run); then
+        read_failures=0
+        read -r sandbox_id run_id state waiting_on account_wait accounts_free_at end_reason resuming <<<"$fields"
+
+        case "$state" in
+            stopped | failed)
+                finish ended
+                ;;
+            paused)
+                # A paused run that a person or Oxagen already asked to run
+                # again is on its way back, so keep watching it.
+                if [ "$resuming" != "yes" ]; then
+                    case "$waiting_on" in
+                        question) finish question ;;
+                        account_limit) finish accounts ;;
+                        *) finish paused ;;
+                    esac
+                fi
+                ;;
+            queued | creating | running) ;;
+            *)
+                finish changed
+                ;;
+        esac
+
+        case "$account_wait" in
+            waiting | repair | exhausted) finish accounts ;;
+        esac
+
+        if [ "$run_id" != "-" ] && [ "$state" != "paused" ]; then
+            if questions=$(count_items list_interjections "{\"runId\":\"$run_id\",\"open\":true,\"limit\":100}") &&
+                approvals=$(count_items list_approvals "{\"runId\":\"$run_id\",\"limit\":100}"); then
+                check_failures=0
+                [ "$questions" -gt 0 ] && finish question
+                [ "$approvals" -gt 0 ] && finish approval
+            else
+                questions="-"
+                approvals="-"
+                check_failures=$((check_failures + 1))
+                if [ "$check_failures" -ge "$MAX_FAILURES" ]; then
+                    message="Could not read the run's questions and approvals $MAX_FAILURES times in a row with oxagen mcp call."
+                    finish error
+                fi
+            fi
+        fi
+    else
+        read_failures=$((read_failures + 1))
+        said=$(node -e "$NODE_PARSE" error <"$err_file" 2>/dev/null) || said="- "
+        code=${said%% *}
+        words=${said#* }
+        # The CLI marks a failure it could not name as "api". Any other code
+        # is a refusal, such as an unknown run or a key for another
+        # workspace, and asking again gets the same answer.
+        if [ "$code" != "-" ] && [ "$code" != "api" ]; then
+            message="oxagen sandbox show refused ($code): $words"
+            finish error
+        fi
+        if [ "$read_failures" -ge "$MAX_FAILURES" ]; then
+            message="oxagen sandbox show failed, or gave an answer this script could not read, $MAX_FAILURES times in a row. Last error: ${words:-none}"
+            finish error
+        fi
+    fi
+
+    now=$(date +%s)
+    wait_for=$((until_at - now))
+    [ "$wait_for" -gt "$INTERVAL" ] && wait_for=$INTERVAL
+    [ "$wait_for" -gt 0 ] && sleep "$wait_for"
+done

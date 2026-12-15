@@ -7,6 +7,15 @@ the parent platform release.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-14
+
+### Added
+- `/oxagen:watch-run` watches one cloud sandbox run in the background. The new `scripts/watch-run` reads the run every 30 seconds with the `oxagen` CLI. Claude Code wakes the session when the run ends, pauses, asks a question, waits for a tool-call approval or waits on its model accounts. The watch stops after 4 hours. The session makes no model calls while it waits.
+
+### Changed
+- `/oxagen:sandbox-run` and `/oxagen:handoff` offer `/oxagen:watch-run` after a launch.
+- `plugin.json` lists `mcp.oxagen.sh`, which the watch script reaches through `oxagen mcp call`.
+
 ## [1.0.0] — 2026-12-14
 
 1.0 rebuilds the plugin for Oxagen as it is today: agent governance, steering, work and cloud sandboxes. It replaces the plugin for Oxagen's earlier knowledge-graph product.
