@@ -69,9 +69,9 @@ case "$harness" in
             has_oxagen_entry "${XDG_CONFIG_HOME}/cursor/mcp.json" && enrolled=1
         fi
         has_oxagen_entry "$HOME/.cursor/mcp.json" && enrolled=1
-        if [ -n "${CURSOR_PROJECT_DIR:-}" ]; then
-            has_oxagen_entry "${CURSOR_PROJECT_DIR}/.cursor/mcp.json" && enrolled=1
-        fi
+        # Not the project's .cursor/mcp.json: enrollment never writes there,
+        # and the 0.x installer left an oxagen server there that has no
+        # steering.
         ;;
     *)
         label=""
