@@ -24,6 +24,8 @@ const FIRST_RETRY_MS = 3_000;
 let line = "";
 /** The plugin's data folder, which keeps the person's on or off choice. */
 let dataDir = "";
+/** The `padding` of the person's `statusLine` setting, in columns on each side. */
+let padding = 0;
 /** The timer that reads the line, kept so a second session.start replaces it. */
 let timer;
 let isReading = false;
@@ -41,6 +43,7 @@ async function readLine($) {
       setLine($, "");
       return;
     }
+    padding = await readPadding($);
     const { exitCode, stdout } = await $.process.run(
       ["node", `${$.plugin.root}/scripts/statusline.mjs`, "--data-dir", dataDir],
       { timeoutMs: SCRIPT_TIMEOUT_MS },
@@ -51,6 +54,16 @@ async function readLine($) {
     setLine($, "");
   } finally {
     isReading = false;
+  }
+}
+
+/** The `padding` of the person's `statusLine` setting, or 0. */
+async function readPadding($) {
+  try {
+    const value = (await $.settings.read({ key: "statusLine" }))?.padding;
+    return Number.isInteger(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
   }
 }
 
@@ -69,16 +82,19 @@ function setLine($, next) {
  * Claude Code cuts a row at the terminal's edge, and cuts a changed status
  * line at `maxRows` rows. So when neither fits, the mod adds nothing: their
  * own rows are never cut to make room.
+ *
+ * Claude Code's status line docs say a row must be four columns narrower than
+ * the terminal, and two `padding`s narrower again, or Claude Code cuts it.
  */
-function withOxagen(theirs, ours, columns, maxRows) {
+function withOxagen(theirs, ours, columns, maxRows, padding = 0) {
   const rowLimit = typeof maxRows === "number" ? maxRows : 1;
   if (!theirs) return rowLimit >= 1 ? ours : undefined;
   // Their own command already prints Oxagen's line.
   if (theirs.includes(ours)) return undefined;
   const rows = theirs.replace(/\n+$/, "").split("\n");
   const joined = `${rows[rows.length - 1]} · ${ours}`;
-  // Claude Code leaves four columns for its own spacing.
-  if (rows.length <= rowLimit && typeof columns === "number" && width(joined) <= columns - 4) {
+  const room = typeof columns === "number" ? columns - 4 - 2 * padding : 0;
+  if (rows.length <= rowLimit && width(joined) <= room) {
     rows[rows.length - 1] = joined;
     return rows.join("\n");
   }
@@ -116,7 +132,7 @@ export function register(on) {
   });
 
   on("ui.render", { component: "StatusLine" }, ($, e, next) => {
-    const text = line ? withOxagen(e.props.text, line, e.props.columns, e.props.maxRows) : undefined;
+    const text = line ? withOxagen(e.props.text, line, e.props.columns, e.props.maxRows, padding) : undefined;
     return text === undefined ? next(e) : next({ ...e, props: { ...e.props, text } });
   });
 }

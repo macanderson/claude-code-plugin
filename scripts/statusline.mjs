@@ -10,8 +10,8 @@
 // refresh in a background process, which holds that lock until it ends. The
 // refresh runs `oxagen workspace current --json`, then
 // `oxagen attention --json` for the workspace the first command named. Each
-// command gets 5 seconds before the script ends it and every process it
-// started, and the whole refresh gets 15 seconds before it gives up the lock.
+// command gets 5 seconds, and the whole refresh 15, before the script ends the
+// command and every process it started.
 //
 // It prints nothing when the person turned the line off, the oxagen CLI is
 // missing, no workspace is picked, `oxagen attention` fails (signed out, or a
@@ -38,6 +38,7 @@ import {
   accessSync,
   closeSync,
   constants,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -55,32 +56,36 @@ import { fileURLToPath } from "node:url";
 const MAX_AGE_MS = 60_000;
 /** How long each oxagen command may run before the script ends it. */
 const CLI_TIMEOUT_MS = 5_000;
-/** How long one refresh may run before it gives up the lock and exits. */
+/** How long all the oxagen commands of one refresh may run together. */
 const REFRESH_DEADLINE_MS = 15_000;
-/**
- * A lock older than this belongs to a refresh that died: a live refresh gives
- * up its lock after REFRESH_DEADLINE_MS.
- */
+/** How long to wait for a command the script ended to exit. */
+const KILL_WAIT_MS = 2_000;
+/** A lock that names no process yet belongs to a refresh that died once it is this old. */
 const STALE_LOCK_MS = 30_000;
+/**
+ * A lock this old belongs to a refresh that died, even if a process with its
+ * process ID runs: that ID may belong to another program by now.
+ */
+const ABANDONED_LOCK_MS = 2 * 60_000;
 /** The longest a count shows after Oxagen last answered. */
 const SHOW_FOR_MS = 10 * 60_000;
 /** How long --check waits for another refresh to give up the lock. */
 const CHECK_WAIT_MS = 20_000;
 /** The most output read from one oxagen command. */
-const MAX_OUTPUT_CHARS = 1 << 20;
+const MAX_OUTPUT_CHARS = 16 * 1024 * 1024;
 
 const WORKSPACE = /^[\w.-]+\/[\w.-]+$/;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/g;
+const IS_WINDOWS = process.platform === "win32";
 
 const SCRIPT = fileURLToPath(import.meta.url);
 const CACHE_DIR = cacheDir();
 const CACHE_NAME = cacheName();
 const CACHE_FILE = join(CACHE_DIR, `${CACHE_NAME}.json`);
 const LOCK_FILE = join(CACHE_DIR, `${CACHE_NAME}.lock`);
-const TAKEOVER_FILE = join(CACHE_DIR, `${CACHE_NAME}.takeover`);
 
-/** What this process writes into a lock it holds, so it removes only its own. */
-let lockToken = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+/** The token this process writes into a lock it holds, so it removes only its own. */
+let lockToken = Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
 
 /** The person's cache folder for this script, on each platform. */
 function cacheDir() {
@@ -88,7 +93,7 @@ function cacheDir() {
   let base;
   if (process.platform === "darwin") {
     base = join(home, "Library", "Caches");
-  } else if (process.platform === "win32") {
+  } else if (IS_WINDOWS) {
     base = process.env.LOCALAPPDATA || join(home, "AppData", "Local");
   } else {
     const xdg = process.env.XDG_CACHE_HOME;
@@ -121,11 +126,15 @@ function fnv1a(text) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Writes a file in one step, so a reader never sees half of it. */
+/** Writes a file in one step, so a reader never sees half of it. Resolves false when it could not. */
 async function writeWhole(file, body) {
-  mkdirSync(dirname(file), { recursive: true });
   const temp = `${file}.${lockToken}.tmp`;
-  writeFileSync(temp, body);
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(temp, body);
+  } catch {
+    return false;
+  }
   for (let attempt = 1; ; attempt++) {
     try {
       renameSync(temp, file);
@@ -152,14 +161,14 @@ function choiceFile(dataDir) {
 
 /**
  * Whether the line is on. It is on until the person turns it off. A choice
- * file that exists but cannot be read counts as off, so a damaged file never
- * turns the line back on.
+ * file that exists but does not say `"enabled": true` counts as off, so a
+ * damaged file never turns the line back on.
  */
 function isOn(dataDir) {
   const file = choiceFile(dataDir);
   if (!file) return true;
   try {
-    return JSON.parse(readFileSync(file, "utf8")).enabled !== false;
+    return JSON.parse(readFileSync(file, "utf8"))?.enabled === true;
   } catch (error) {
     return error?.code === "ENOENT";
   }
@@ -172,7 +181,7 @@ async function setOn(dataDir, enabled) {
     process.exit(2);
   }
   if (!(await writeWhole(file, `${JSON.stringify({ enabled })}\n`))) {
-    process.stderr.write(`Could not save the choice in ${file}. Try again.\n`);
+    process.stderr.write(`Could not save the choice in ${file}. Check that the folder can be written, then try again.\n`);
     process.exit(1);
   }
 }
@@ -211,81 +220,121 @@ function shownLine(cache, now) {
 }
 
 // The lock.
+//
+// The lock file holds "<process ID> <token>": the process that runs the
+// refresh, and a token only the lock's holder knows. A lock belongs to a
+// refresh that died when its process is gone, when it names no process and is
+// older than STALE_LOCK_MS, or when it is older than ABANDONED_LOCK_MS.
 
-/** Creates `file` holding this process's token, or returns false when it exists. */
-function createLockFile(file) {
+/** The lock as it is on disk, or undefined when there is none. */
+function readLock() {
+  try {
+    const { mtimeMs } = statSync(LOCK_FILE);
+    const raw = readFileSync(LOCK_FILE, "utf8");
+    const [pid, token] = raw.trim().split(" ");
+    return { raw, mtimeMs, pid: Number(pid), token };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a process with this ID runs. */
+function isRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+/**
+ * Whether a lock's refresh still runs. A new file's time can be a fraction of
+ * a millisecond ahead of Date.now(), so the age counts either way.
+ */
+function isLive(lock) {
+  const age = Math.abs(Date.now() - lock.mtimeMs);
+  if (age >= ABANDONED_LOCK_MS) return false;
+  if (Number.isInteger(lock.pid) && lock.pid > 0) return isRunning(lock.pid);
+  return age < STALE_LOCK_MS;
+}
+
+/** Creates the lock for `pid`, or returns false when a lock exists. */
+function createLock(pid) {
   let fd;
   try {
-    fd = openSync(file, "wx");
+    fd = openSync(LOCK_FILE, "wx");
   } catch (error) {
     if (error?.code === "EEXIST") return false;
     throw error;
   }
   try {
-    writeSync(fd, lockToken);
+    writeSync(fd, `${pid} ${lockToken}`);
   } finally {
     closeSync(fd);
   }
   return true;
 }
 
-/**
- * Whether `file` was made within STALE_LOCK_MS. A new file's time can be a
- * fraction of a millisecond ahead of Date.now(), so a small negative age
- * counts too.
- */
-function isLive(file) {
-  try {
-    return Math.abs(Date.now() - statSync(file).mtimeMs) < STALE_LOCK_MS;
-  } catch {
-    return false;
-  }
+/** Whether this process holds the lock. */
+function holdsLock() {
+  return readLock()?.token === lockToken;
 }
 
-/** Removes `file` if it holds this process's token. */
-function removeOwn(file) {
+/** Names `pid` as the process that runs this process's refresh. */
+function setLockOwner(pid) {
   try {
-    if (readFileSync(file, "utf8") === lockToken) unlinkSync(file);
+    if (holdsLock()) writeFileSync(LOCK_FILE, `${pid} ${lockToken}`);
   } catch {}
+}
+
+/** Removes the lock if this process holds it. */
+function dropLock() {
+  try {
+    if (holdsLock()) unlinkSync(LOCK_FILE);
+  } catch {}
+}
+
+/**
+ * Removes a lock that belongs to a refresh that died. It moves the lock aside
+ * first and looks at what it moved: when another process made a new lock in
+ * the meantime, it puts that lock back. Returns false when the lock stays.
+ */
+function removeDeadLock(seen) {
+  const moved = `${LOCK_FILE}.${lockToken}.dead`;
+  try {
+    renameSync(LOCK_FILE, moved);
+  } catch (error) {
+    // Gone already, so the caller can try to take it. Any other error leaves it.
+    return error?.code === "ENOENT";
+  }
+  let isSame = false;
+  try {
+    isSame = readFileSync(moved, "utf8") === seen.raw && statSync(moved).mtimeMs === seen.mtimeMs;
+  } catch {}
+  if (!isSame) {
+    try {
+      // A link fails if a lock exists again, so it never replaces one.
+      linkSync(moved, LOCK_FILE);
+    } catch {}
+  }
+  try {
+    unlinkSync(moved);
+  } catch {}
+  return isSame;
 }
 
 /** Takes the lock, or returns false when another refresh holds it. */
 function takeLock() {
   mkdirSync(CACHE_DIR, { recursive: true });
-  if (createLockFile(LOCK_FILE)) return true;
-  if (isLive(LOCK_FILE)) return false;
-  // The refresh that made this lock died. Only the process that holds the
-  // takeover file removes a dead lock, and it looks again first, so two
-  // processes never both remove a lock and both go on.
-  if (!createLockFile(TAKEOVER_FILE)) {
-    // A process holds the takeover file for a moment only. One that has been
-    // there this long belongs to a process that died, so remove it; the next
-    // run takes the lock.
-    if (!isLive(TAKEOVER_FILE)) {
-      try {
-        unlinkSync(TAKEOVER_FILE);
-      } catch {}
-    }
-    return false;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    if (createLock(process.pid)) return true;
+    const lock = readLock();
+    if (!lock) continue;
+    if (isLive(lock) || !removeDeadLock(lock)) return false;
   }
-  try {
-    if (isLive(LOCK_FILE)) return false;
-    try {
-      unlinkSync(LOCK_FILE);
-    } catch {}
-    return createLockFile(LOCK_FILE);
-  } finally {
-    removeOwn(TAKEOVER_FILE);
-  }
-}
-
-/** Whether the lock holds this process's token: a background refresh checks the lock it was handed. */
-function holdsLock() {
-  try {
-    return readFileSync(LOCK_FILE, "utf8") === lockToken;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 // The oxagen CLI.
@@ -298,15 +347,14 @@ async function loadChildProcess() {
 
 /** Whether a program named oxagen that this user can run is on PATH. */
 function cliOnPath() {
-  const isWindows = process.platform === "win32";
-  const extensions = isWindows ? (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";") : [""];
+  const extensions = IS_WINDOWS ? (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";") : [""];
   for (const dir of (process.env.PATH || "").split(delimiter)) {
     if (!dir) continue;
     for (const extension of extensions) {
       const file = join(dir, `oxagen${extension}`);
       try {
         if (!statSync(file).isFile()) continue;
-        if (!isWindows) accessSync(file, constants.X_OK);
+        if (!IS_WINDOWS) accessSync(file, constants.X_OK);
         return true;
       } catch {}
     }
@@ -314,24 +362,31 @@ function cliOnPath() {
   return false;
 }
 
+/** When this process's oxagen commands must have ended. */
+let deadlineAt = Number.POSITIVE_INFINITY;
+/** The ID of an oxagen process that would not stop, if any. */
+let stuckPid;
+
 /**
  * Runs one oxagen command with --json and resolves what it printed, parsed.
- * Resolves `{ timedOut: true }` when it ran past CLI_TIMEOUT_MS, after ending
- * it, `{ missing: true }` when it cannot start, and `{ ok: false }` when it
- * failed or printed something other than JSON. Its error output is read and
- * dropped: the cache keeps a reason code, never the CLI's text.
+ * Resolves `{ timedOut: true }` when it ran past its time, after ending it,
+ * `{ missing: true }` when it cannot start, `{ overflow: true }` when it
+ * printed more than MAX_OUTPUT_CHARS, and `{ ok: false }` when it failed or
+ * printed something other than JSON. Its error output is read and dropped:
+ * the cache keeps a reason code, never the CLI's text.
  */
 async function runCli(args, env) {
+  const limit = Math.min(CLI_TIMEOUT_MS, deadlineAt - Date.now());
+  if (limit <= 0) return { timedOut: true };
   const { spawn } = await loadChildProcess();
-  const isWindows = process.platform === "win32";
   return new Promise((resolve) => {
     // npm installs oxagen as a .cmd file on Windows, which only a shell runs.
     // The arguments are fixed words, so the joined command needs no quoting.
-    // On macOS and Linux the CLI gets a process group of its own, so a
-    // timeout can end it and every process it started.
+    // On macOS and Linux the CLI gets a process group of its own, so the
+    // script can end it and every process it started.
     let child;
     try {
-      child = isWindows
+      child = IS_WINDOWS
         ? spawn(["oxagen", ...args].join(" "), { env, shell: true, windowsHide: true })
         : spawn("oxagen", args, { env, detached: true });
     } catch {
@@ -340,30 +395,39 @@ async function runCli(args, env) {
     }
     let stdout = "";
     let isSettled = false;
+    // Set once the script ends the command, so its exit is not read as a failure.
+    let isStopping = false;
     const settle = (result) => {
       if (isSettled) return;
       isSettled = true;
       clearTimeout(timer);
       resolve(result);
     };
-    const timer = setTimeout(() => {
-      endTree(child, isWindows, spawn);
+    const stopWith = async (result) => {
+      if (isStopping) return;
+      isStopping = true;
+      clearTimeout(timer);
+      if (!(await endTree(child, spawn))) stuckPid = child.pid;
       // Stop waiting on its pipes, so a process that outlives the kill cannot
       // keep this one running.
       child.stdout.destroy();
       child.stderr.destroy();
       child.unref();
-      settle({ timedOut: true });
-    }, CLI_TIMEOUT_MS);
+      settle(result);
+    };
+    const timer = setTimeout(() => stopWith({ timedOut: true }), limit);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
-      if (stdout.length < MAX_OUTPUT_CHARS) stdout += chunk;
+      stdout += chunk;
+      if (stdout.length > MAX_OUTPUT_CHARS) stopWith({ overflow: true });
     });
     child.stderr.resume();
     child.on("error", (error) => {
+      if (isStopping) return;
       settle(error?.code === "ENOENT" || error?.code === "EACCES" ? { missing: true } : { ok: false });
     });
     child.on("close", (code) => {
+      if (isStopping) return;
       if (code !== 0) return settle({ ok: false });
       try {
         settle({ ok: true, json: JSON.parse(stdout) });
@@ -374,23 +438,58 @@ async function runCli(args, env) {
   });
 }
 
-/** Ends a command and every process it started. */
-function endTree(child, isWindows, spawn) {
-  if (isWindows) {
-    // cmd.exe runs oxagen.cmd, which runs node: taskkill /T ends the whole tree.
-    spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on(
-      "error",
-      () => {},
-    );
-  } else {
-    // The CLI leads its own process group: end the group. SIGKILL ends each
-    // process even if it handles SIGTERM.
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      child.kill("SIGKILL");
+/**
+ * Ends a command and every process it started. Resolves true once they have
+ * ended, or false when the command still runs after KILL_WAIT_MS.
+ */
+function endTree(child, spawn) {
+  return new Promise((resolve) => {
+    let waitingFor = 1;
+    let isDone = false;
+    const finish = (hasEnded) => {
+      if (isDone) return;
+      isDone = true;
+      clearTimeout(wait);
+      resolve(hasEnded);
+    };
+    const oneEnded = () => {
+      waitingFor -= 1;
+      if (waitingFor === 0) finish(true);
+    };
+    const wait = setTimeout(() => finish(false), KILL_WAIT_MS);
+    if (child.exitCode !== null || child.signalCode !== null) oneEnded();
+    else child.once("exit", oneEnded);
+    if (IS_WINDOWS) {
+      // cmd.exe runs oxagen.cmd, which runs node. taskkill /T ends the whole
+      // tree, and ends it before it exits, so wait for taskkill too.
+      waitingFor += 1;
+      try {
+        const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        killer.on("error", () => {
+          child.kill();
+          oneEnded();
+        });
+        killer.on("exit", (code) => {
+          if (code !== 0) child.kill();
+          oneEnded();
+        });
+      } catch {
+        child.kill();
+        oneEnded();
+      }
+    } else {
+      // The CLI leads its own process group: end the group. SIGKILL ends each
+      // process even if it handles SIGTERM.
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
     }
-  }
+  });
 }
 
 /**
@@ -413,6 +512,7 @@ async function fetchLine(previous) {
   const current = await runCli(["workspace", "current", "--json"], process.env);
   if (current.missing) return hidden("no-cli");
   if (current.timedOut) return hidden("timeout");
+  if (current.overflow) return hidden("too-much-output");
   const workspace = current.json?.workspace;
   if (!current.ok || typeof workspace !== "string" || !WORKSPACE.test(workspace)) return hidden("no-workspace");
   if (current.json.connected !== true) return hidden("not-enrolled", workspace);
@@ -427,35 +527,56 @@ async function fetchLine(previous) {
   });
   if (attention.missing) return hidden("no-cli");
   if (attention.timedOut) return timedOut(workspace);
+  if (attention.overflow) return hidden("too-much-output", workspace);
   const total = attention.json?.total;
   if (!attention.ok || !Number.isInteger(total) || total < 0) return hidden("attention-failed", workspace);
 
-  return { checkedAt, okAt: checkedAt, workspace, text: `oxagen ${workspace} · ${total} waiting`, reason: "ok" };
+  return { checkedAt, okAt: Date.now(), workspace, text: `oxagen ${workspace} · ${total} waiting`, reason: "ok" };
 }
 
 // The modes.
 
 /**
- * Refreshes the cache. Resolves false when another refresh holds the lock.
+ * Refreshes the cache, and resolves what happened:
+ * - "written": the cache holds a new answer.
+ * - "skipped": the cache was already new enough. Without `since`, that means
+ *   fresher than MAX_AGE_MS. With `since`, it means a check that started at or
+ *   after that time.
+ * - "busy": another refresh holds the lock.
+ * - "not-saved": the answer could not be written to the cache.
+ *
  * `isHanded` means the process that started this one took the lock for it.
- * Without `force`, a cache that another refresh just wrote stays as it is.
  */
-async function refresh({ force = false, isHanded = false } = {}) {
-  if (isHanded ? !holdsLock() : !takeLock()) return false;
-  // Give the lock up and exit if this refresh runs too long, so a live
-  // refresh never holds the lock long enough to look dead.
-  const deadline = setTimeout(() => {
-    removeOwn(LOCK_FILE);
-    process.exit(1);
-  }, REFRESH_DEADLINE_MS);
+async function refresh({ since, isHanded = false } = {}) {
+  if (isHanded) {
+    if (!holdsLock()) return "busy";
+    setLockOwner(process.pid);
+  } else {
+    let isTaken;
+    try {
+      isTaken = takeLock();
+    } catch {
+      // The cache folder cannot be written.
+      return "not-saved";
+    }
+    if (!isTaken) return "busy";
+  }
+  deadlineAt = Date.now() + REFRESH_DEADLINE_MS;
   try {
     const previous = readCache();
-    if (!force && isFresh(previous, Date.now())) return true;
-    await writeWhole(CACHE_FILE, `${JSON.stringify(await fetchLine(previous))}\n`);
-    return true;
+    const isNewEnough =
+      since === undefined ? isFresh(previous, Date.now()) : Number(previous?.checkedAt) >= since;
+    if (isNewEnough) return "skipped";
+    const next = await fetchLine(previous);
+    // Write only while this process still holds the lock, so two refreshes
+    // never both write.
+    if (!holdsLock()) return "busy";
+    return (await writeWhole(CACHE_FILE, `${JSON.stringify(next)}\n`)) ? "written" : "not-saved";
   } finally {
-    clearTimeout(deadline);
-    removeOwn(LOCK_FILE);
+    // An oxagen process that would not stop keeps the lock, so no new refresh
+    // starts until it ends.
+    if (stuckPid) setLockOwner(stuckPid);
+    else dropLock();
   }
 }
 
@@ -468,10 +589,12 @@ async function startRefresh() {
       stdio: "ignore",
       windowsHide: true,
     });
-    child.on("error", () => removeOwn(LOCK_FILE));
+    child.on("error", dropLock);
+    // Name the new process in the lock before this one exits.
+    if (child.pid) setLockOwner(child.pid);
     child.unref();
   } catch {
-    removeOwn(LOCK_FILE);
+    dropLock();
   }
 }
 
@@ -484,24 +607,32 @@ async function printLine(dataDir) {
   if (line) process.stdout.write(`${line}\n`);
   // Only the process that takes the lock starts a refresh, so many status
   // lines reading an old cache at once start one background process.
-  if (!isFresh(cache, now) && takeLock()) await startRefresh();
+  if (isFresh(cache, now) || !takeLock()) return;
+  // Another refresh may have written the cache since it was read above.
+  if (isFresh(readCache(), Date.now())) dropLock();
+  else await startRefresh();
 }
 
 /** Refreshes now and prints the state as JSON, for /oxagen:statusline. */
 async function check(dataDir) {
   const enabled = isOn(dataDir);
+  let outcome = "off";
   if (enabled) {
-    // Another refresh may hold the lock. Wait for it to finish, then refresh
-    // anyway, so the answer is new.
-    const until = Date.now() + CHECK_WAIT_MS;
-    while (!(await refresh({ force: true })) && Date.now() < until) await sleep(250);
+    // Another refresh may hold the lock. Wait for it, then use its answer if
+    // it started after this check did, or ask Oxagen again.
+    const since = Date.now();
+    const until = since + CHECK_WAIT_MS;
+    while ((outcome = await refresh({ since })) === "busy" && Date.now() < until) await sleep(250);
   }
   const cache = readCache();
   const time = (value) => (Number.isFinite(value) ? new Date(value).toISOString() : null);
+  let reason = typeof cache?.reason === "string" ? cache.reason : "not-checked";
+  if (!enabled) reason = "off";
+  else if (outcome === "busy" || outcome === "not-saved") reason = outcome;
   const state = {
     enabled,
     line: enabled ? shownLine(cache, Date.now()) : "",
-    reason: !enabled ? "off" : typeof cache?.reason === "string" ? cache.reason : "not-checked",
+    reason,
     checkedAt: time(cache?.checkedAt),
     okAt: time(cache?.okAt),
   };
@@ -526,15 +657,14 @@ async function main(argv) {
   }
 
   if (mode === "refresh") {
-    // The token becomes part of a file name, so take only letters, digits and dashes.
-    const isHanded = typeof handedToken === "string" && /^[\w-]{1,64}$/.test(handedToken);
+    // The token is compared with the lock's, so take only letters and digits.
+    const isHanded = typeof handedToken === "string" && /^[a-z0-9]{1,64}$/.test(handedToken);
     if (isHanded) lockToken = handedToken;
     await refresh({ isHanded });
   } else if (mode === "check") {
     await check(dataDir);
   } else if (mode === "on" || mode === "off") {
     await setOn(dataDir, mode === "on");
-    if (mode === "on" && !isFresh(readCache(), Date.now()) && takeLock()) await startRefresh();
     process.stdout.write(`Oxagen's status line is ${mode}.\n`);
   } else {
     // Claude Code blanks a status line whose command fails, so the print mode
