@@ -11,8 +11,10 @@
 # Each plugin's hooks file names its harness. With no argument, the hook
 # guesses from the environment, as versions before the argument did.
 #
-# The Cursor plugin (macanderson/cursor-plugin) carries a copy of this file.
-# Change it here, then run scripts/sync-cursor-plugin.sh.
+# The source of this file is hooks/session-start in
+# macanderson/claude-code-plugin. The Cursor plugin (macanderson/cursor-plugin)
+# carries a copy that scripts/sync-cursor-plugin.sh makes. Edit the source,
+# never the copy.
 #
 # Keep it bash 3.2 compatible (macOS /bin/bash) and fast: it runs at every
 # session start.
