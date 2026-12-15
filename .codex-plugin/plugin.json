@@ -24,7 +24,7 @@
   "interface": {
     "displayName": "Oxagen",
     "shortDescription": "Set up Oxagen and follow your workspace's steering",
-    "longDescription": "Teaches Codex how Oxagen works: steering records, work items, cloud sandbox templates and stella. The oxagen-setup skill installs the oxagen CLI, signs you in and enrolls Codex. Enrollment, not this plugin, adds Oxagen's MCP server and hooks.",
+    "longDescription": "Teaches Codex how Oxagen works: steering records, work items, cloud sandbox templates and stella. The oxagen-setup skill installs the oxagen CLI, has you sign in and enrolls Codex. Enrollment adds Oxagen's MCP server and the hooks that record runs and load steering. This plugin adds only a session start check that offers setup when Codex is not enrolled.",
     "developerName": "Oxagen",
     "category": "Coding",
     "websiteURL": "https://oxagen.sh",

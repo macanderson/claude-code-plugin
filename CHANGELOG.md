@@ -8,13 +8,15 @@ the parent platform release.
 ## [Unreleased]
 
 ### Added
-- A Codex manifest, `.codex-plugin/plugin.json`, so Codex installs the skills from this repository with `codex plugin marketplace add macanderson/claude-code-plugin`. It points Codex at `hooks/codex-hooks.json`, and its empty `commands` list keeps Codex from turning the Claude Code commands into skills.
+- A Codex manifest, `.codex-plugin/plugin.json`, so Codex can install the skills from this repository: `codex plugin marketplace add macanderson/claude-code-plugin` adds the marketplace, and `codex plugin add oxagen@oxagen` installs the plugin. The manifest points Codex at `hooks/codex-hooks.json`, and its empty `commands` list keeps Codex from turning the Claude Code commands into skills.
 - `scripts/sync-cursor-plugin.sh`, which copies the skills and `hooks/session-start` into the Oxagen plugin for Cursor. `--check` only compares.
 
 ### Changed
 - The `oxagen-setup` skill enrolls the harness it runs in: Claude Code, Codex, Cursor or Stella. It says where each one's MCP server goes and how to load it.
 - The `oxagen` skill says its command table is for Claude Code, and names the skill to use where the commands don't exist.
-- `hooks/session-start` takes the harness name from its hooks file. It checks that harness's MCP config for the `oxagen` server, and prints the output shape that harness reads.
+- `hooks/session-start` takes the harness name from its hooks file. It checks that harness's MCP config for an `oxagen` server that enrollment wrote, one that starts Oxagen's local shim or dials this machine. A hand-added server for the hosted `mcp.oxagen.sh`, or the 0.x `mcp.oxagen.ai`, no longer counts as enrolled. It prints the output shape that harness reads.
+- The setup skill and `/oxagen:setup` check the sign-in with `oxagen workspace list`, which asks the server, sign in with `oxagen login --browser`, expect `oxagen agent status` to exit 1 before enrollment, ask before they enroll, and skip sign-in when the person has a one-time token. They point to **Organization → API keys** for a key.
+- `/oxagen:doctor` no longer says a status run writes every missing MCP entry. It writes one only on a machine enrolled before the harness got one.
 
 ## [1.0.0] — 2026-12-14
 

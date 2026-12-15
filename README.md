@@ -34,15 +34,15 @@ codex plugin add oxagen@oxagen
 
 Codex lists the skills as `oxagen:oxagen`, `oxagen:oxagen-setup`, `oxagen:steering-records` and `oxagen:sandbox-templates`. Ask Codex to set up Oxagen, and the `oxagen-setup` skill enrolls Codex with `oxagen agent enroll --harness codex`. Codex asks you to review and trust the plugin's SessionStart hook before it runs. The Codex manifest sets `commands` to an empty list, so Codex doesn't turn the Claude Code commands into skills.
 
-**Cursor.** The Oxagen plugin for Cursor lives in [macanderson/cursor-plugin](https://github.com/macanderson/cursor-plugin). It carries copies of the skills and of `hooks/session-start`, and adds two commands of its own. This repository stays the one source. After you change a skill or the hook, run `scripts/sync-cursor-plugin.sh <path to cursor-plugin>` and open a pull request there. `--check` compares the copies and changes nothing.
+**Cursor.** The Oxagen plugin for Cursor lives in [macanderson/cursor-plugin](https://github.com/macanderson/cursor-plugin). It has the same four skills and the same SessionStart check, plus two commands of its own: `/oxagen-enroll` and `/oxagen-doctor`. This repository is the source of the shared skills and hook. `CONTRIBUTING.md` says how to copy a change into the Cursor plugin.
 
 ## How it fits with enrollment
 
 Enrollment, not this plugin, connects Claude Code to Oxagen. `oxagen agent enroll` writes Oxagen's MCP server and the hooks that record each run and load the workspace's steering. Enrollment owns them because:
 
 - **Steering answers only through the enrolled server.** The hosted server at `mcp.oxagen.sh` serves Oxagen's other tools, but its steering calls refuse with `no_wrapped_run`.
-- **Enrollment wraps every harness the same way.** Claude Code, Codex, Cursor and Stella all get the same server and hooks, and `oxagen agent status` checks and repairs them.
-- **A second copy would duplicate everything.** If the plugin shipped the server too, you would get two `oxagen` servers with the same tools under different names, and every run would be recorded twice.
+- **Enrollment wraps every harness the same way.** Claude Code, Codex, Cursor and Stella all get the same server and hooks, and `oxagen agent status` checks them.
+- **A second copy would duplicate everything.** If the plugin shipped the server too, you would get two `oxagen` servers with the same tools under different names, and the agent could call the one that serves no steering.
 
 So the plugin ships no MCP server and no recording hooks. It ships skills that teach Claude how Oxagen works, commands that drive the tools enrollment provides, and one SessionStart check. On a machine that is not enrolled yet, that check tells Claude to suggest `/oxagen:setup`. On an enrolled machine it prints nothing.
 
@@ -109,7 +109,7 @@ Commands that start paid sandboxes or open pull requests show you what they will
 | `steering-records` | You draft, edit or review a steering record, or `oxagen check` fails |
 | `sandbox-templates` | You build or fix a cloud environment's template |
 
-The skills name tools without a harness prefix and hold no Claude Code-specific steps, so a Codex or Cursor plugin can reuse them as they are.
+The skills name tools without a harness prefix. Where a step differs by harness, the skill says which harness it is for, so Codex and the Cursor plugin use the same files.
 
 ## Layout
 
