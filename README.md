@@ -21,6 +21,21 @@ Then run:
 
 `/oxagen:setup` installs the `oxagen` CLI if it is missing (it asks first), signs you in, and enrolls this machine with `oxagen agent enroll --harness claude-code`. Start a new Claude Code session afterwards. `/mcp` then lists `oxagen`, and `/oxagen:doctor` checks that steering answers.
 
+## Codex and Cursor
+
+The four skills also work in Codex and Cursor. The `/oxagen:` commands are for Claude Code only.
+
+**Codex.** This repository is a Codex plugin too. Codex reads its manifest from `.codex-plugin/plugin.json`. Install it with:
+
+```text
+codex plugin marketplace add macanderson/claude-code-plugin
+codex plugin add oxagen@oxagen
+```
+
+Codex lists the skills as `oxagen:oxagen`, `oxagen:oxagen-setup`, `oxagen:steering-records` and `oxagen:sandbox-templates`. Ask Codex to set up Oxagen, and the `oxagen-setup` skill enrolls Codex with `oxagen agent enroll --harness codex`. Codex asks you to review and trust the plugin's SessionStart hook before it runs. The Codex manifest sets `commands` to an empty list, so Codex doesn't turn the Claude Code commands into skills.
+
+**Cursor.** The Oxagen plugin for Cursor lives in [macanderson/cursor-plugin](https://github.com/macanderson/cursor-plugin). It carries copies of the skills and of `hooks/session-start`, and adds two commands of its own. This repository stays the one source. After you change a skill or the hook, run `scripts/sync-cursor-plugin.sh <path to cursor-plugin>` and open a pull request there. `--check` compares the copies and changes nothing.
+
 ## How it fits with enrollment
 
 Enrollment, not this plugin, connects Claude Code to Oxagen. `oxagen agent enroll` writes Oxagen's MCP server and the hooks that record each run and load the workspace's steering. Enrollment owns them because:
@@ -108,6 +123,11 @@ hooks/
   hooks.json          registers the SessionStart check
   session-start       prints a setup hint on a machine that is not enrolled
   run-hook.cmd        runs the hook with bash on macOS, Linux and Windows
+  codex-hooks.json    registers the same check for Codex
+.codex-plugin/
+  plugin.json         the Codex manifest
+scripts/
+  sync-cursor-plugin.sh  copies the skills and the hook into cursor-plugin
 ```
 
 ## Upgrading from 0.x

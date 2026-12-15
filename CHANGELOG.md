@@ -7,6 +7,15 @@ the parent platform release.
 
 ## [Unreleased]
 
+### Added
+- A Codex manifest, `.codex-plugin/plugin.json`, so Codex installs the skills from this repository with `codex plugin marketplace add macanderson/claude-code-plugin`. It points Codex at `hooks/codex-hooks.json`, and its empty `commands` list keeps Codex from turning the Claude Code commands into skills.
+- `scripts/sync-cursor-plugin.sh`, which copies the skills and `hooks/session-start` into the Oxagen plugin for Cursor. `--check` only compares.
+
+### Changed
+- The `oxagen-setup` skill enrolls the harness it runs in: Claude Code, Codex, Cursor or Stella. It says where each one's MCP server goes and how to load it.
+- The `oxagen` skill says its command table is for Claude Code, and names the skill to use where the commands don't exist.
+- `hooks/session-start` takes the harness name from its hooks file. It checks that harness's MCP config for the `oxagen` server, and prints the output shape that harness reads.
+
 ## [1.0.0] — 2026-12-14
 
 1.0 rebuilds the plugin for Oxagen as it is today: agent governance, steering, work and cloud sandboxes. It replaces the plugin for Oxagen's earlier knowledge-graph product.

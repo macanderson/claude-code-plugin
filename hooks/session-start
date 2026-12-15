@@ -1,17 +1,36 @@
 #!/usr/bin/env bash
-# SessionStart hook for the Oxagen plugin.
+# SessionStart hook for the Oxagen plugin, in Claude Code, Codex and Cursor.
 #
 # Enrollment (`oxagen agent enroll`), not this plugin, writes Oxagen's MCP
 # server and its recording and steering hooks. This hook only checks whether
-# that has happened. On an enrolled machine it prints nothing. Otherwise it
-# adds two sentences to the session, so the agent points the person to
-# /oxagen:setup instead of calling tools that are not there.
+# that has happened for the harness that runs it. On an enrolled machine it
+# prints nothing. Otherwise it adds two sentences to the session, so the agent
+# points the person to setup instead of calling tools that are not there.
+#
+# Usage: session-start [claude-code | codex | cursor]
+# Each plugin's hooks file names its harness. With no argument, the hook
+# guesses from the environment, as versions before the argument did.
+#
+# The Cursor plugin (macanderson/cursor-plugin) carries a copy of this file.
+# Change it here, then run scripts/sync-cursor-plugin.sh.
 #
 # Keep it bash 3.2 compatible (macOS /bin/bash) and fast: it runs at every
 # session start.
 
 set -uo pipefail
 
+harness="${1:-}"
+if [ -z "$harness" ]; then
+    if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
+        harness=cursor
+    elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -z "${COPILOT_CLI:-}" ]; then
+        harness=claude-code
+    else
+        harness=other
+    fi
+fi
+
+# True when a JSON config file has an `oxagen` server under mcpServers.
 has_oxagen_entry() {
     local file="$1"
     [ -f "$file" ] || return 1
@@ -22,35 +41,82 @@ has_oxagen_entry() {
     fi
 }
 
+# True when Codex's config.toml has the [mcp_servers.oxagen] table that
+# `oxagen agent enroll --harness codex` writes.
+has_codex_entry() {
+    local file="$1"
+    [ -f "$file" ] || return 1
+    grep -Eq '^[[:space:]]*\[[[:space:]]*mcp_servers\.("oxagen"|oxagen)[[:space:]]*\]' "$file" 2>/dev/null
+}
+
 enrolled=0
-if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
-    has_oxagen_entry "${OXAGEN_CLOUD_CLAUDE_DIR:-$HOME/.config/oxagen/cloud-claude}/.claude.json" && enrolled=1
-fi
-has_oxagen_entry "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" && enrolled=1
-if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
-    has_oxagen_entry "${CLAUDE_PROJECT_DIR}/.mcp.json" && enrolled=1
-fi
+case "$harness" in
+    codex)
+        label="Codex"
+        has_codex_entry "${CODEX_HOME:-$HOME/.codex}/config.toml" && enrolled=1
+        ;;
+    cursor)
+        label="Cursor"
+        # Enrollment writes mcp.json beside Cursor's user hooks.json: in
+        # CURSOR_CONFIG_DIR when it is set, in XDG_CONFIG_HOME/cursor on Linux,
+        # and in ~/.cursor.
+        if [ -n "${CURSOR_CONFIG_DIR:-}" ]; then
+            has_oxagen_entry "${CURSOR_CONFIG_DIR}/mcp.json" && enrolled=1
+        fi
+        if [ -n "${XDG_CONFIG_HOME:-}" ] && [ "$(uname -s 2>/dev/null)" != "Darwin" ]; then
+            has_oxagen_entry "${XDG_CONFIG_HOME}/cursor/mcp.json" && enrolled=1
+        fi
+        has_oxagen_entry "$HOME/.cursor/mcp.json" && enrolled=1
+        if [ -n "${CURSOR_PROJECT_DIR:-}" ]; then
+            has_oxagen_entry "${CURSOR_PROJECT_DIR}/.cursor/mcp.json" && enrolled=1
+        fi
+        ;;
+    *)
+        label=""
+        [ "$harness" = "claude-code" ] && label="Claude Code"
+        if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
+            has_oxagen_entry "${OXAGEN_CLOUD_CLAUDE_DIR:-$HOME/.config/oxagen/cloud-claude}/.claude.json" && enrolled=1
+        fi
+        has_oxagen_entry "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" && enrolled=1
+        if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
+            has_oxagen_entry "${CLAUDE_PROJECT_DIR}/.mcp.json" && enrolled=1
+        fi
+        ;;
+esac
 
 [ "$enrolled" = "1" ] && exit 0
 
-if command -v oxagen >/dev/null 2>&1; then
-    state="The oxagen CLI is installed, but this machine is not enrolled"
-else
+if ! command -v oxagen >/dev/null 2>&1; then
     state="The oxagen CLI is not installed on this machine"
+elif [ -n "$label" ]; then
+    state="The oxagen CLI is installed, but ${label} on this machine is not enrolled"
+else
+    state="The oxagen CLI is installed, but this machine is not enrolled"
 fi
-context="The Oxagen plugin is installed. ${state}, so Oxagen's MCP tools and the workspace's steering records are not available in this session. If the person asks about Oxagen or runs an /oxagen command, suggest /oxagen:setup first."
+case "$harness" in
+    codex | cursor)
+        next="If the person asks about Oxagen, offer to set it up with the oxagen-setup skill first."
+        ;;
+    *)
+        next="If the person asks about Oxagen or runs an /oxagen command, suggest /oxagen:setup first."
+        ;;
+esac
+context="The Oxagen plugin is installed. ${state}, so Oxagen's MCP tools and the workspace's steering records are not available in this session. ${next}"
 
 # Each harness reads a different shape:
-# - Cursor sets CURSOR_PLUGIN_ROOT and reads top-level additional_context.
-# - Claude Code sets CLAUDE_PLUGIN_ROOT and reads
-#   hookSpecificOutput.additionalContext.
+# - Cursor reads top-level additional_context.
+# - Claude Code and Codex read hookSpecificOutput.additionalContext.
 # - Others read top-level additionalContext.
 # The context holds no quote, backslash or newline, so it needs no escaping.
-if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
-    printf '{"additional_context":"%s"}\n' "$context"
-elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -z "${COPILOT_CLI:-}" ]; then
-    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$context"
-else
-    printf '{"additionalContext":"%s"}\n' "$context"
-fi
+case "$harness" in
+    cursor)
+        printf '{"additional_context":"%s"}\n' "$context"
+        ;;
+    claude-code | codex)
+        printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$context"
+        ;;
+    *)
+        printf '{"additionalContext":"%s"}\n' "$context"
+        ;;
+esac
 exit 0

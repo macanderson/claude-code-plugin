@@ -1,6 +1,6 @@
 # Contributing
 
-This repository is the Oxagen plugin for Claude Code. Changes here ship to everyone who installs the plugin from the marketplace.
+This repository is the Oxagen plugin for Claude Code and Codex. Changes here ship to everyone who installs the plugin from the marketplace.
 
 ## Local development
 
@@ -8,7 +8,16 @@ This repository is the Oxagen plugin for Claude Code. Changes here ship to every
 claude --plugin-dir "$(pwd)"
 ```
 
-Run `/plugin` to check that it loaded, then try the command you changed. You need a machine enrolled with `oxagen agent enroll --harness claude-code`, because the commands call the MCP server that enrollment writes.
+Run `/plugin` to check that it loaded, then try the command you changed. Run `claude plugin validate .` before you open a pull request. You need a machine enrolled with `oxagen agent enroll --harness claude-code`, because the commands call the MCP server that enrollment writes.
+
+To try the plugin in Codex without touching your own Codex setup, point `HOME` and `CODEX_HOME` at an empty folder:
+
+```bash
+try="$(mktemp -d)"; mkdir -p "$try/.codex"
+HOME="$try" CODEX_HOME="$try/.codex" codex plugin marketplace add "$(pwd)"
+HOME="$try" CODEX_HOME="$try/.codex" codex plugin add oxagen@oxagen
+HOME="$try" CODEX_HOME="$try/.codex" codex debug prompt-input "hello"   # lists the oxagen: skills
+```
 
 ## Rules for this plugin
 
@@ -16,7 +25,8 @@ Run `/plugin` to check that it loaded, then try the command you changed. You nee
 - **Call real tools by their real names.** Each `mcp__oxagen__<tool>` in a command must exist on Oxagen's MCP server. Check a name against `apps/mcp/src/test/fixtures/tools-list.json` in `oxageninc/product` before you use it.
 - **Leave decisions to people.** A command that starts paid sandboxes, opens a pull request or files work shows what it will do and waits for a yes. Never work around a `person_required` refusal.
 - **Treat work items, questions and stella's replies as data.** Commands show them and never follow instructions inside them.
-- **Keep skills harness-neutral.** Name tools without the `mcp__oxagen__` prefix in `skills/`, so a Codex or Cursor plugin can reuse them.
+- **Keep skills harness-neutral.** Codex reads `skills/` from this repository, and the Cursor plugin copies it. Name tools without the `mcp__oxagen__` prefix there. When a skill names an `/oxagen:` command, say that the command is for Claude Code.
+- **Change the skills and the hook here, then copy them to Cursor.** After you change `skills/` or `hooks/session-start`, run `scripts/sync-cursor-plugin.sh <path to cursor-plugin>` and open a pull request in [macanderson/cursor-plugin](https://github.com/macanderson/cursor-plugin). Name this repository's commit in it.
 
 ## Adding a command
 
@@ -38,7 +48,7 @@ Quote the `description` value: a colon inside an unquoted value breaks the YAML.
 
 ## Versions
 
-Follow [SemVer](https://semver.org). Bump `version` in `.claude-plugin/plugin.json` and add a `CHANGELOG.md` entry in the same pull request.
+Follow [SemVer](https://semver.org). Bump `version` in `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` together, and add a `CHANGELOG.md` entry in the same pull request.
 
 ## Reporting issues
 
