@@ -63,6 +63,7 @@ So the plugin ships no MCP server and no recording hooks. It ships skills that t
 | Command | What it does |
 |---|---|
 | `/oxagen:steering [topic \| record ID]` | Shows the published records that reach this repository or a topic, grouped by force |
+| `/oxagen:review-diff [base ref]` | Checks this branch's commits against the steering that reaches this repository before you open a pull request, and reports each record the change breaks with its file and line |
 | `/oxagen:new-record <words>` | Drafts a steering record, checks it against the rules, and opens its steering PR |
 | `/oxagen:import-rules [paths]` | Turns `CLAUDE.md`, `AGENTS.md`, Cursor rules and skills into steering records through one steering PR |
 | `/oxagen:remember [lesson]` | Keeps a correction, preference or decision from this session as a lesson |
@@ -96,6 +97,12 @@ Commands that start paid sandboxes or open pull requests show you what they will
 
 The skills name tools without a harness prefix and hold no Claude Code-specific steps, so a Codex or Cursor plugin can reuse them as they are.
 
+## Agents
+
+| Agent | What it does |
+|---|---|
+| `oxagen:steering-reviewer` | Judges a diff against the steering records `/oxagen:review-diff` hands it, in a context of its own, so the session that wrote the change does not grade it. It reads files and changes none |
+
 ## Layout
 
 ```text
@@ -103,6 +110,7 @@ The skills name tools without a harness prefix and hold no Claude Code-specific 
   plugin.json         the plugin manifest
   marketplace.json    the marketplace listing
 commands/             one file per /oxagen: command
+agents/               the steering-reviewer agent
 skills/               the four skills above
 hooks/
   hooks.json          registers the SessionStart check

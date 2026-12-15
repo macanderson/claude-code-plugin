@@ -7,6 +7,12 @@ the parent platform release.
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-14
+
+### Added
+- `/oxagen:review-diff [base ref]`. It checks a branch's commits against the workspace's published steering before a pull request opens. It gathers every `must` and `should` record that reaches the repository, every `match` record whose `applies_to` globs match a changed path, and the records whose descriptions fit the change. It reports breaks with file and line first, then the records it can't judge from the diff, then a count of the records the change follows. It changes no file.
+- The `oxagen:steering-reviewer` agent, in a new `agents/` folder. `/oxagen:review-diff` hands it the diff and the records, so the judging runs in a fresh context.
+
 ## [1.0.0] — 2026-12-14
 
 1.0 rebuilds the plugin for Oxagen as it is today: agent governance, steering, work and cloud sandboxes. It replaces the plugin for Oxagen's earlier knowledge-graph product.
