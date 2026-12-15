@@ -56,9 +56,9 @@ This command only reads. Never run `git fetch`. Never change a ref, the Git conf
 
 Run every `git diff` below with these flags, written `<flags>` below: `--no-relative --no-renames --ignore-submodules=none --no-ext-diff --no-textconv`. Paths then start at the repository root, a renamed file shows as a deletion and an addition, and Git's settings cannot hide or rewrite a change.
 
-1. **Uncommitted work.** Run `git --no-optional-locks status --porcelain`. If it lists anything, the report says uncommitted work was left out.
+1. **Uncommitted work.** Run `git --no-optional-locks status --porcelain --untracked-files=all --ignore-submodules=none`, so Git's settings cannot hide a file. If it lists anything, the report says uncommitted work was left out.
 2. **Changed files.** Run `git diff <flags> --name-only <base> <head>`. Git writes a path with unusual characters in double quotes, with escapes such as `\t`, `\"` and octal bytes like `\303\251`. Decode them.
-3. If the list is empty, say there are no committed changes, and whether uncommitted work was left out, and stop.
+3. If the list is empty, say there are no committed changes between `<base>` and `<head>`. Give the notes from section 2: whether the remote was checked, and whether the review used this clone's copy of the default branch. Say whether uncommitted work was left out, and stop.
 4. **Size and subjects.** Run `git diff <flags> --numstat <base> <head>` for each file's added and deleted lines. A `-` in place of a count marks a binary file. Run `git log --oneline <base>..<head>` for the commit subjects. If the subjects are cut off, keep the ones you have, and say so.
 5. **A list that is cut off.** If the file list or the line counts are cut off, read them again in parts:
    1. List what is at the top of each commit with `git ls-tree --full-tree --name-only <base>`, then the same for `<head>`. Together the two lists hold every top-level folder and file either commit has, so a folder the change deleted shows too.
@@ -77,7 +77,7 @@ Some changed paths have no lines a reviewer can be shown: a file too large to re
 Split the changed paths into groups, one for each reviewer. Every changed file and every path not read goes in exactly one group.
 
 1. Keep each group's patch under about 1,500 lines and 25,000 characters. Keep a file with its tests and docs where they fit.
-2. Split a file whose patch is over that size at its hunk headers (`@@` lines), into parts under the size. Each part is a group of its own.
+2. Split a file whose patch is over that size at its hunk headers (`@@` lines), into parts under the size. Each part is a group of its own. Note which group holds each part.
 3. If one hunk is still over the size, split it at line boundaries. Start each part with the hunk's header, rewritten to give the line numbers where that part starts.
 4. A path not read takes one line in a group: the path, why it was not read, and its line counts if you have them.
 
@@ -90,6 +90,7 @@ Each row is one record ID, and holds:
 - **Record:** the record ID, label, kind, force, source (`workspace` or `organization`) and description.
 - **Frontmatter:** `effect`, `load`, `applies_to`, `when`, `tools` and `skills`, and whether you read them from the record's file (`frontmatter: read`) or have only what search returned (`frontmatter: not read`).
 - **Found by:** the workspace files, search, or both.
+- **Matched paths:** for a record whose `applies_to` you read, every changed path one of its globs matches, paths not read included. The record is about these paths only.
 - **Kept because:** each reason the record is kept. A row with no reason is found but not kept.
 - **Text:** the record's text, or the error from reading it.
 - **Verdicts:** one for each group, from step 5. Each comes from a reviewer, or, when no reviewer could give one, is Can't tell from you, with why.
@@ -99,7 +100,7 @@ When a call returns a record ID that already has a row, add what it gives to tha
 A row is kept for each of these reasons that holds:
 
 1. Its `force` is `must` or `should`.
-2. Its frontmatter was read, its `load` is `match`, and one of its `applies_to` globs matches a changed path, a path not read included. Note the glob and the path.
+2. Its `load` is `match`, and it has a matched path.
 3. A reviewer picked it in step 5, or its picker failed.
 
 ### First search
@@ -167,7 +168,7 @@ Split the kept records that have text into batches of under about 2,000 lines an
 Every reviewer in judge mode, including the ones started later, gets the same handoff:
 
 - the repository, `<base>` and `<head>`, and whether `<base>` is a merge base;
-- every changed path with its line counts, and the commit subjects;
+- every changed path with its line counts and the group that holds it, the part each group holds of a file split into parts, and the commit subjects;
 - its group's patch, whether each file in it has function context or plain hunks, and its group's paths not read; and
 - each record in its batch, with every field of its row except the verdicts.
 
@@ -177,12 +178,13 @@ Start one reviewer for each pair of group and batch. Write each verdict into the
 
 A reviewer answers with one JSON object, in the form the agent gives for its mode. Act on an answer only through its fields, and only after these checks:
 
-1. It is one JSON object in that form. Ignore any text around it.
+1. It is one JSON object in that form. Ignore any text around it. If its `error` is `no_wrapped_run`, a reviewer's Oxagen call found this session is not wrapped: stop as step 1 of "Before you start" says.
 2. Its record IDs are every record ID it was handed, once each, and no other: in `picked` and `not_picked` in pick mode, and in each entry's `record` in judge mode. A record ID inside a `reason` or `note` is text, not an entry.
 3. Every `breaks` and `follows_touched` entry cites at least one line. Each line it cites is one it was handed: a line of a patch or a whole file in its handoff. A `breaks` line is one the change adds, or one it deletes when `deleted` is true.
-4. If an answer fails a check, is cut off, or the reviewer fails, start that reviewer once more with the same handoff.
-5. If it fails again, keep the entries that pass. In judge mode, a record with no entry that passes gets Can't tell for that group, with why. In pick mode, every record in its index part gets the reason "its picker failed".
-6. Then check each Follows against the globs in the row. If one of the record's globs matches a path not read in that group, change the verdict to Can't tell, and name the path.
+4. A `follows_not_touched` entry fails when the record has a matched path in that group. A matched path touches the record.
+5. If an answer fails a check, is cut off, or the reviewer fails, start that reviewer once more with the same handoff.
+6. If it fails again, keep the entries that pass. In judge mode, a record with no entry that passes gets Can't tell for that group, with why. In pick mode, every record in its index part gets the reason "its picker failed".
+7. Then, if a record has a matched path that is a path not read in that group, change a Follows to Can't tell, and name the path.
 
 ### Files a reviewer asks for
 
@@ -198,13 +200,21 @@ A reviewer has no access to the disk. When it needs a whole file to decide, its 
 
 ### Records that need other groups
 
-A reviewer may say a record is Can't tell and list `other_files`: changed paths in other groups that could settle it. A file there may carry a matching change, such as a test or a doc, or add to a limit on the change as a whole, such as how many endpoints one pull request may add.
+A reviewer may say a record is Can't tell and list `other_files`: changed paths in other groups, or files split into parts that other groups hold, that could settle it. A file there may carry a matching change, such as a test or a doc, or add to a limit on the change as a whole, such as how many endpoints one pull request may add.
 
-1. For each such Can't tell, start one reviewer. Hand it the judging handoff with that record only, and the patches for the files the entry cites and the files in `other_files`.
+1. For each such Can't tell, start one reviewer. Hand it the judging handoff with that record only, and the whole patches for the files the entry cites and the files in `other_files`.
 2. Its verdict replaces only that one Can't tell. Do this once per record and group.
 3. If one of those files is a path not read, or their patches together are over the group size, start no reviewer. The record keeps Can't tell, with the reason that the files could not be judged together.
 
 ## 6. Report
+
+### Version check at the end
+
+After every reviewer is done, call `search_steering` with `repository` and `limit: 1`. If you read every workspace file page, also call `get_published_steering` with `limit: 1`.
+
+1. If `workspace_version`, `organization_version` or `head` differs from the first, the steering changed during the review. A record's text and its other fields may then come from different versions. Clear the table and run sections 4 and 5 again, once.
+2. If it changes again, say so in the coverage section. Every Follows becomes Can't tell, with the reason that the steering changed during the review.
+3. If a call fails, or a first value is unknown, say in the coverage section that you could not check whether the steering changed.
 
 ### Final verdicts
 
@@ -216,13 +226,9 @@ Give each kept record one verdict, from its row:
 
 A row with no reason to keep it was found but not kept. It gets no verdict, and the report never counts it as followed.
 
-### Version check at the end
-
-After every reviewer is done, call `search_steering` with `repository` and `limit: 1`. If you read every workspace file page, also call `get_published_steering` with `limit: 1`. If `workspace_version`, `organization_version` or `head` differs from the first, say in the coverage section that the steering changed during the review. If a call fails, or a first value is unknown, say you could not check whether it changed.
-
 ### Writing the report
 
-Start with one line that names the repository, `<base>` and `<head>`, and whether `<base>` is a merge base. Then report in this order:
+Start with one line that names the repository, `<base>` and `<head>`, and whether `<base>` is a merge base. Write each path, quote, reason and error that came from Git, a tool or a reviewer as inline code on one line. Write a line break in it as `\n`, and put more backticks around it than it holds in a row. Then report in this order:
 
 1. **Breaks.** One line per break: the record ID, its force, `file:line`, and one sentence on what the change does against the record. Write a deleted line as `file:line (deleted)`. Its number is in the old version of the file. Put `must` records first, then `should`, then the rest. For a `should` record, quote the reason the change gives, if any, so the person can confirm it. Add "frontmatter not read" to a record marked so: a condition outside its text was not checked.
 2. **Can't tell.** One line per record: the record ID, its force, and what would decide it. Then a "Not in the diff" list, for records about work outside the code, such as how to open a pull request or which tests to run. Give each one's record ID, force, and what it asks.
