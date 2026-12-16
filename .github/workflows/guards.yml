@@ -23,19 +23,23 @@ jobs:
     name: manifests, syntax and tests
     runs-on: ubuntu-latest
     steps:
-      # Owed: a commit-SHA pin. The session that added this workflow could not
-      # reach github.com/actions/checkout to resolve one, and shipping a SHA it
-      # had not verified would be a constant nobody checked. Replace this with
-      # `actions/checkout@<sha> # v5.x` — it is a one-line change for anyone who
-      # can read that repository.
-      - uses: actions/checkout@v5
+      # Pinned to a commit, not to `v5`: a tag is a pointer the action's owner
+      # can retarget, and this step runs with the job's `contents: read`
+      # credential before any guard sees the tree. The sha below is what
+      # `git ls-remote https://github.com/actions/checkout refs/tags/v5.1.0`
+      # answered on 2026-12-16, which is also where `v5` pointed that day.
+      # Bumping it means resolving the new tag the same way.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: The two manifests and the marketplace entry agree
         run: ./scripts/check-manifests.sh
 
       - name: Every shipped shell script parses
         run: |
-          for f in scripts/watch-run scripts/*.sh hooks/session-start/*; do
+          # hooks/session-start is a file, so the `hooks/session-start/*` this
+          # list used to carry expanded to nothing and the hook — the one shell
+          # script the plugin ships to every install — was never parsed here.
+          for f in scripts/watch-run scripts/*.sh hooks/session-start; do
             [ -f "$f" ] || continue
             case "$f" in *.cmd) continue ;; esac
             head -n1 "$f" | grep -qE '^#!.*(ba)?sh' || continue
@@ -60,20 +64,42 @@ jobs:
           fi
 
       - name: Every command's front matter parses, and names a description
+        run: node scripts/check-commands.mjs commands
+
+      # `check-manifests.sh` compares the three manifests in this tree with each
+      # other, so two pull requests that bump from the same release both pass:
+      # each one agrees with itself. The second to merge can still land a
+      # version older than the one already on the base branch, and the plugin
+      # then advertises a stale release. Equal versions pass — a pull request
+      # that changes no version is the ordinary case.
+      - name: The version is not older than the base branch's
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
+          git fetch --depth=1 origin "$BASE_REF"
+          git show "FETCH_HEAD:.claude-plugin/plugin.json" > "$RUNNER_TEMP/base-plugin.json"
           node -e '
-            const fs = require("node:fs");
-            let bad = 0;
-            for (const name of fs.readdirSync("commands")) {
-              if (!name.endsWith(".md")) continue;
-              const text = fs.readFileSync("commands/" + name, "utf8");
-              const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
-              if (!m) { console.error(name + ": no front matter"); bad++; continue; }
-              if (!/^description:\s*"/m.test(m[1])) {
-                console.error(name + ": description is missing, or is not quoted");
-                bad++;
+            const { readFileSync } = require("node:fs");
+            const version = (p) => {
+              const raw = JSON.parse(readFileSync(p, "utf8")).version;
+              const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(raw ?? ""));
+              if (!m) {
+                console.error(`guards: ${p} has no major.minor.patch version`);
+                process.exit(1);
+              }
+              return [raw, m.slice(1).map(Number)];
+            };
+            const [baseRaw, base] = version(process.argv[1]);
+            const [headRaw, head] = version(process.argv[2]);
+            for (let i = 0; i < 3; i++) {
+              if (head[i] > base[i]) break;
+              if (head[i] < base[i]) {
+                console.error(
+                  `guards: version ${headRaw} is older than ${baseRaw}, already on ${process.env.BASE_REF}. Rebase and bump past it.`
+                );
+                process.exit(1);
               }
             }
-            if (bad) process.exit(1);
-            console.log("every command front matter parses");
-          '
+            console.log(`version ${headRaw} is not older than ${baseRaw} on ${process.env.BASE_REF}`);
+          ' "$RUNNER_TEMP/base-plugin.json" .claude-plugin/plugin.json
