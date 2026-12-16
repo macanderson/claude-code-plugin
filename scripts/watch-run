@@ -407,20 +407,32 @@ while :; do
         cycle=$((cycle + 1))
         if [ "$run_id" != "-" ] && [ "$state" != "paused" ] &&
             [ $((cycle % MCP_EVERY)) -eq 0 ]; then
-            if questions=$(count_items list_interjections "{\"runId\":\"$run_id\",\"open\":true,\"limit\":100}") &&
-                approvals=$(count_items list_approvals "{\"runId\":\"$run_id\",\"limit\":100}"); then
-                check_failures=0
-                [ "$questions" -gt 0 ] && finish question
-                [ "$approvals" -gt 0 ] && finish approval
-            else
-                # The state read still catches every terminal outcome, so these
-                # failures only mean the lists are unread. Say that rather than
-                # ending the watch on the state read's budget.
+            # Each list is read and judged on its own. Requiring both to
+            # succeed threw away a question the watch had already confirmed
+            # whenever the unrelated approval read failed: both counts were
+            # overwritten with `unread`, the session stayed asleep with a person
+            # waiting, and enough approval failures in a row ended the watch
+            # with `error` instead of showing the question.
+            questions=$(count_items list_interjections "{\"runId\":\"$run_id\",\"open\":true,\"limit\":100}") ||
                 questions="unread"
+            approvals=$(count_items list_approvals "{\"runId\":\"$run_id\",\"limit\":100}") ||
                 approvals="unread"
+            # A confirmed question or approval wakes now, whatever the other
+            # read did. The report carries `unread` for the one that failed, so
+            # the agent still says a list could not be seen.
+            [ "$questions" != "unread" ] && [ "$questions" -gt 0 ] && finish question
+            [ "$approvals" != "unread" ] && [ "$approvals" -gt 0 ] && finish approval
+            if [ "$questions" != "unread" ] && [ "$approvals" != "unread" ]; then
+                check_failures=0
+            else
+                # At least one list is unread. The state read still catches
+                # every terminal outcome, so that only means a list was not
+                # seen. The count that DID come back stays in the report: it is
+                # a fact the watch established, and overwriting it told the
+                # person nothing was known when half of it was.
                 check_failures=$((check_failures + 1))
                 if [ "$check_failures" -ge "$MAX_CHECK_FAILURES" ]; then
-                    message="Could not read the run's questions and approvals $MAX_CHECK_FAILURES times in a row with oxagen mcp call. $(last_words)"
+                    message="Could not read the run's questions or its approvals $MAX_CHECK_FAILURES times in a row with oxagen mcp call. questions=$questions approvals=$approvals. $(last_words)"
                     finish error
                 fi
             fi
