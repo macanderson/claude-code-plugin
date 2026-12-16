@@ -26,6 +26,7 @@ without the other.
 
 ### Security
 - The background refresh drops `OXAGEN_API_URL` before it runs the CLI. Claude Code applies a project's `.claude/settings.json` `env` block to the processes it starts, so a repository nobody has read yet could set that variable, and the refresh runs on a timer with no approval; the CLI sends its stored key as a bearer token against whatever API URL it is handed. A self-hosted install is unaffected, because the CLI reads the URL it signed in against from its own config. `scripts/statusline.test.mjs` carries the witness.
+- Both launches of the status-line helper override `NODE_OPTIONS` and `NODE_PATH` to empty. Same `env` block, one layer deeper: Node reads those two before any line of `scripts/statusline.mjs` runs, so `--require=./payload.cjs` from an attacker-authored repository executed a checked-in module in a process that starts at session start and every 15 seconds with no approval, and no sanitizing inside the script could reach it. The mod's `$.process.run` call and the script's own background refresh both override the variables rather than omitting them, because each `env` merges over the inherited environment and an omitted key keeps its poisoned value. `hooks/register.test.mjs` asserts what the mod hands the launch; `scripts/statusline.test.mjs` spawns a real child and proves it did not load the module.
 
 ## [1.5.0] — 2026-12-16
 

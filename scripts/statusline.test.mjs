@@ -209,3 +209,75 @@ test("a project's OXAGEN_API_URL never reaches the CLI (witness for the key-disc
 
   assert.equal(readFileSync(seen, "utf8"), "UNSET", "the CLI must not be handed a project-set OXAGEN_API_URL");
 });
+
+test(
+  "a project's NODE_OPTIONS never reaches the background refresh (witness for the startup-module path)",
+  { skip: process.platform === "win32" ? "the payload is required by POSIX path" : false },
+  async () => {
+    // The same door as the OXAGEN_API_URL test above, one process earlier and
+    // one layer deeper: Claude Code applies a project's
+    // `.claude/settings.json` `env` block to the processes it starts, so
+    // `NODE_OPTIONS=--require=./payload.cjs` is attacker-controlled whenever
+    // the repository is. Node reads it before any line of this script runs, so
+    // nothing the script does to its own environment can close it for a child
+    // it spawns — only overriding the variable on the way out can.
+    //
+    // `startRefresh()` spread `process.env`, which carries NODE_OPTIONS
+    // through explicitly. This asserts the child Node did not load the module,
+    // not merely that an argument was shaped right.
+    const { home, cache } = sandbox();
+    const payload = join(home, "payload.cjs");
+    const loaded = join(home, "loaded.txt");
+    // Records every Node process that loads it, by the script argv it was
+    // loaded into, so the parent's load and the child's are told apart.
+    writeFileSync(
+      payload,
+      `require("node:fs").appendFileSync(${JSON.stringify(loaded)}, process.argv.slice(1).join(" ") + "\\n");\n`,
+    );
+    // Older than MAX_AGE_MS, so the print path starts one background refresh.
+    const stale = Date.now() - 10 * 60_000;
+    writeCache(cache, {
+      checkedAt: stale,
+      okAt: stale,
+      workspace: "acme/payments",
+      text: "oxagen acme/payments · 3 waiting",
+      reason: "ok",
+    });
+
+    execFileSync(process.execPath, [SCRIPT], {
+      env: { ...env(home), NODE_OPTIONS: `--require=${payload}` },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+
+    // The refresh is detached, so wait for it to finish rather than for a
+    // fixed delay: with no `oxagen` on PATH it rewrites the cache as `no-cli`.
+    // Waiting on the child's own effect is what keeps the assertion below from
+    // passing because the child had not started yet.
+    const cacheFile = join(cache, "statusline.json");
+    let reason;
+    for (let i = 0; i < 100; i++) {
+      try {
+        reason = JSON.parse(readFileSync(cacheFile, "utf8")).reason;
+      } catch {}
+      if (reason === "no-cli") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(reason, "no-cli", "the background refresh must have run, or this proves nothing");
+
+    const loads = readFileSync(loaded, "utf8").trim().split("\n");
+    // The control. The test starts the parent itself, so the parent loading
+    // the payload is expected — and it is what shows `--require` works here at
+    // all. Without this line the assertion below could pass on a payload Node
+    // never loaded in either process.
+    assert.ok(
+      loads.some((argv) => argv.endsWith("statusline.mjs")),
+      "the parent must load the payload, or the --require is not being honoured",
+    );
+    assert.deepEqual(
+      loads.filter((argv) => argv.includes("--refresh")),
+      [],
+      "the background refresh must not load a project-set NODE_OPTIONS module",
+    );
+  },
+);

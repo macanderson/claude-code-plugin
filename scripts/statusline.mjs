@@ -850,7 +850,19 @@ async function startRefresh() {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
-      env: { ...process.env, OXAGEN_STATUSLINE_LOCK: lockToken },
+      // NODE_OPTIONS and NODE_PATH are overridden after the spread, not
+      // dropped from it: Node reads both before any line of this script runs
+      // in the child, so a project `.claude/settings.json` `env` block setting
+      // `--require=./payload.cjs` would be loaded there before the refresh
+      // could sanitize anything. Empty is how Node spells "no options" and
+      // "no extra module paths". Same cause as the OXAGEN_API_URL drop in
+      // runCli(), one process earlier.
+      env: {
+        ...process.env,
+        OXAGEN_STATUSLINE_LOCK: lockToken,
+        NODE_OPTIONS: "",
+        NODE_PATH: "",
+      },
     });
     child.on("error", dropLock);
     // Name the new process in the lock before this one exits.

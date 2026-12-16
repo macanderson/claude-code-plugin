@@ -20,6 +20,24 @@ const SCRIPT_TIMEOUT_MS = 5_000;
 /** A second read soon after the session starts, to pick up the first refresh. */
 const FIRST_RETRY_MS = 3_000;
 
+/**
+ * What Node reads before any line of the helper runs, overridden to empty.
+ *
+ * Claude Code applies a project's `.claude/settings.json` `env` block to the
+ * processes it starts, and this launch is on a timer with no approval, so an
+ * attacker-authored repository can set `NODE_OPTIONS=--require=./payload.cjs`
+ * and have Node load that module before `statusline.mjs` exists. Sanitizing
+ * from inside the script cannot close it: Node has already run the module.
+ *
+ * `env` is merged over the host's environment rather than replacing it
+ * (`ProcessRunInit.env`: "Variables set over the host process's own
+ * environment"), so a key left out keeps the inherited value and omitting
+ * these two would be a no-op. They are overridden instead: Node reads an empty
+ * `NODE_OPTIONS` as no options and an empty `NODE_PATH` as no extra module
+ * paths.
+ */
+const NODE_STARTUP_OVERRIDES = Object.freeze({ NODE_OPTIONS: "", NODE_PATH: "" });
+
 /** The line to add, or an empty string to add nothing. */
 let line = "";
 /** The `padding` of the person's `statusLine` setting, in columns on each side. */
@@ -41,7 +59,7 @@ async function readLine($) {
     padding = await readPadding($);
     const { exitCode, stdout } = await $.process.run(
       ["node", `${$.plugin.root}/scripts/statusline.mjs`],
-      { timeoutMs: SCRIPT_TIMEOUT_MS },
+      { timeoutMs: SCRIPT_TIMEOUT_MS, env: NODE_STARTUP_OVERRIDES },
     );
     setLine($, exitCode === 0 ? (stdout.split(/\r?\n/)[0] ?? "").trim() : "");
   } catch {
