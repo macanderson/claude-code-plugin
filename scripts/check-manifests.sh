@@ -40,16 +40,33 @@ if (!entry) {
 
 // The fields that must be the same word for word in every manifest that has
 // them. A description is written per harness on purpose, so it is not here.
+//
+// A missing field is a problem, not a pass. Skipping an undefined one let a
+// removed `license` or `repository` read as agreement: the two manifests left
+// holding it still matched each other, so the check went green on a manifest
+// that had lost an identity field.
 const shared = ["name", "version", "homepage", "repository", "license"];
+// The marketplace entry carries no version of its own — Claude Code reads that
+// from the plugin manifest — so it is the one field that may be absent there.
+const sources = [
+  [".claude-plugin/plugin.json", claude, () => true],
+  [".codex-plugin/plugin.json", codex, () => true],
+  [".claude-plugin/marketplace.json", entry, (field) => field !== "version"],
+];
 for (const field of shared) {
   const seen = new Map();
-  for (const [where, manifest] of [
-    [".claude-plugin/plugin.json", claude],
-    [".codex-plugin/plugin.json", codex],
-    [".claude-plugin/marketplace.json", entry],
-  ]) {
-    if (!manifest || manifest[field] === undefined) continue;
-    seen.set(where, JSON.stringify(manifest[field]));
+  for (const [where, manifest, needs] of sources) {
+    if (!manifest) continue; // a missing entry is already named above
+    const value = manifest[field];
+    if (value === undefined || value === "") {
+      if (needs(field)) problems.push(`${field} is missing from ${where}`);
+      continue;
+    }
+    if (typeof value !== "string") {
+      problems.push(`${field} in ${where} is not a string`);
+      continue;
+    }
+    seen.set(where, JSON.stringify(value));
   }
   const values = new Set(seen.values());
   if (values.size > 1) {
@@ -58,8 +75,19 @@ for (const field of shared) {
   }
 }
 
-// Keywords are a set, so order does not matter but membership does.
+// Keywords are a set, so order does not matter but membership does. Two
+// manifests that have both lost their keywords agree on nothing, so each one
+// has to carry them.
 const keys = (m) => [...(m?.keywords ?? [])].sort().join(",");
+for (const [where, manifest] of [
+  [".claude-plugin/plugin.json", claude],
+  [".codex-plugin/plugin.json", codex],
+]) {
+  const value = manifest?.keywords;
+  if (!Array.isArray(value) || value.length === 0) {
+    problems.push(`${where} declares no keywords`);
+  }
+}
 if (keys(claude) !== keys(codex)) {
   problems.push("keywords differ between the Claude Code and Codex manifests");
 }
@@ -67,9 +95,17 @@ if (keys(claude) !== keys(codex)) {
 // Every path the Codex manifest declares has to exist, AS THE KIND IT NEEDS.
 // `skills` wants a directory and `hooks` wants a file; treating EISDIR as
 // success everywhere let `"hooks": "./hooks/"` pass, which Codex cannot read.
+// A declaration that is absent, or is not a path at all, is a problem too:
+// skipping it let a manifest with no `skills` or no `hooks` pass, and a Codex
+// install of that manifest carries none of the plugin content.
 for (const [field, kind] of [["skills", "directory"], ["hooks", "file"]]) {
   const value = codex[field];
-  if (typeof value !== "string") continue;
+  if (typeof value !== "string" || value === "") {
+    problems.push(
+      `.codex-plugin/plugin.json ${field} is missing, or is not a path to a ${kind}`,
+    );
+    continue;
+  }
   const path = join(root, value.replace(/\/$/, ""));
   let stats;
   try {
