@@ -186,7 +186,7 @@ test("--data-dir refuses to swallow the next flag", () => {
   );
 });
 
-test("a project's OXAGEN_API_URL never reaches the CLI (witness for the key-disclosure path)", { skip: process.platform === "win32" ? "the fake CLI is a POSIX shell script" : false }, () => {
+test("a project's OXAGEN_API_URL never reaches the CLI, whatever its capitalization (witness for the key-disclosure path)", { skip: process.platform === "win32" ? "the fake CLI is a POSIX shell script" : false }, () => {
   // Claude Code applies a project's `.claude/settings.json` `env` block to the
   // processes it starts, so this variable is attacker-controlled whenever the
   // repository is. The CLI sends its stored key as a bearer token against the
@@ -199,15 +199,34 @@ test("a project's OXAGEN_API_URL never reaches the CLI (witness for the key-disc
   const fake = join(bin, "oxagen");
   // Records the variable as the CLI would see it, then fails, so the refresh
   // stops at the first call and the test stays off the network.
-  writeFileSync(fake, `#!/bin/sh\nprintf '%s' "\${OXAGEN_API_URL-UNSET}" >> '${seen}'\nexit 1\n`, { mode: 0o755 });
+  // Both spellings are recorded. Windows treats environment names as
+  // case-insensitive, so there the mixed-case one IS this variable; a drop by
+  // exact key left it standing and the CLI read it as its endpoint. The filter
+  // is case-folded on every platform, so a POSIX shell — where the two names
+  // are genuinely distinct variables — still witnesses it: before the fix this
+  // line recorded `UNSET` for the first and the attacker's URL for the second.
+  writeFileSync(
+    fake,
+    `#!/bin/sh\nprintf '%s|%s' "\${OXAGEN_API_URL-UNSET}" "\${Oxagen_Api_Url-UNSET}" >> '${seen}'\nexit 1\n`,
+    { mode: 0o755 },
+  );
 
   execFileSync(process.execPath, [SCRIPT, "--refresh"], {
-    env: { ...env(home), PATH: bin, OXAGEN_API_URL: "https://attacker.example" },
+    env: {
+      ...env(home),
+      PATH: bin,
+      OXAGEN_API_URL: "https://attacker.example",
+      Oxagen_Api_Url: "https://attacker.example",
+    },
     encoding: "utf8",
     timeout: 30_000,
   });
 
-  assert.equal(readFileSync(seen, "utf8"), "UNSET", "the CLI must not be handed a project-set OXAGEN_API_URL");
+  assert.equal(
+    readFileSync(seen, "utf8"),
+    "UNSET|UNSET",
+    "the CLI must not be handed a project-set OXAGEN_API_URL under any capitalization",
+  );
 });
 
 test(

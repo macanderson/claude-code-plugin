@@ -99,4 +99,13 @@ test("the helper is launched with NODE_OPTIONS and NODE_PATH overridden to empty
   assert.deepEqual(calls[0].argv, ["node", "/plugins/oxagen/scripts/statusline.mjs"]);
   assert.equal(calls[0].init.env.NODE_OPTIONS, "", "NODE_OPTIONS must be overridden, not omitted");
   assert.equal(calls[0].init.env.NODE_PATH, "", "NODE_PATH must be overridden, not omitted");
+  // `cwd` absent is the session's working directory, which is the person's
+  // repository, and `argv[0]` is a bare word the host resolves through PATH —
+  // so a project `env` block setting `PATH=.` ran a checked-in `node` from that
+  // repository. The plugin's own directory is not a path a repository writes.
+  assert.equal(
+    calls[0].init.cwd,
+    "/plugins/oxagen",
+    "the launch must name a working directory outside the person's repository",
+  );
 });

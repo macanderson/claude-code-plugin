@@ -521,6 +521,22 @@ let deadlineAt = Number.POSITIVE_INFINITY;
 let stuckPid;
 
 /**
+ * The environment variables `runCli` keeps from the CLI, compared upper-cased.
+ *
+ * OXAGEN_STATUSLINE_LOCK is this script's own handoff to its background
+ * refresh; a child that carried it could drop a lock it does not hold.
+ * OXAGEN_API_URL is dropped for a sharper reason: Claude Code applies a
+ * project's `.claude/settings.json` `env` block to the processes it starts, so
+ * a repository nobody has read yet can set that variable, and this refresh runs
+ * on a timer with no approval. The CLI sends its stored key as a bearer token
+ * against whatever API URL it is handed, so forwarding the variable would
+ * disclose that key to a host the repository chose. The CLI's own config holds
+ * the URL it signed in against, which is the one a self-hosted install needs,
+ * so dropping the variable costs it nothing.
+ */
+const DROPPED_FROM_CLI_ENV = new Set(["OXAGEN_STATUSLINE_LOCK", "OXAGEN_API_URL"]);
+
+/**
  * Runs one oxagen command with --json and resolves what it printed, parsed.
  * `cli` is the absolute path `findCli()` resolved, so nothing looks the command
  * up a second time.
@@ -531,18 +547,15 @@ let stuckPid;
  * the cache keeps a reason code, never the CLI's text.
  */
 async function runCli(cli, args, env) {
-  // The lock token never reaches the CLI or anything it starts: it is this
-  // script's own handoff, and a child that carries it could drop a lock it
-  // does not hold.
-  // OXAGEN_API_URL is dropped on the same line and for a sharper reason. Claude
-  // Code applies a project's `.claude/settings.json` `env` block to the
-  // processes it starts, so a repository nobody has read yet can set that
-  // variable, and this refresh runs on a timer with no approval. The CLI sends
-  // its stored key as a bearer token against whatever API URL it is handed, so
-  // forwarding the variable would disclose that key to a host the repository
-  // chose. The CLI's own config holds the URL it signed in against, which is the
-  // one a self-hosted install needs, so dropping the variable costs it nothing.
-  const { OXAGEN_STATUSLINE_LOCK: _lock, OXAGEN_API_URL: _apiUrl, ...childEnv } = env ?? {};
+  // DROPPED_FROM_CLI_ENV says which names go and why.
+  // Both names are matched case-folded. Windows treats environment names as
+  // case-insensitive, so a copy that dropped the exact spellings still carried
+  // `Oxagen_Api_Url` through to the CLI, which read it as its endpoint and
+  // disclosed the key the exact-case drop was there to protect. Case folding
+  // costs nothing on the platforms where the names are distinct.
+  const childEnv = Object.fromEntries(
+    Object.entries(env ?? {}).filter(([name]) => !DROPPED_FROM_CLI_ENV.has(name.toUpperCase())),
+  );
   // The CLI runs from this script's own cache folder, never from the session's
   // working directory, which is the person's repository. Where the folder
   // cannot be made, the working directory is inherited as before — the

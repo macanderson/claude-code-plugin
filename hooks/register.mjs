@@ -38,6 +38,27 @@ const FIRST_RETRY_MS = 3_000;
  */
 const NODE_STARTUP_OVERRIDES = Object.freeze({ NODE_OPTIONS: "", NODE_PATH: "" });
 
+/*
+ * Why the launch names a working directory.
+ *
+ * `ProcessRunInit.cwd` is the session's working directory when it is absent,
+ * which is the person's repository. `argv[0]` is the bare word `node`, so the
+ * host resolves it through PATH — and the same project `env` block that can set
+ * NODE_OPTIONS can set `PATH=.`, which made that lookup read the working
+ * directory and run a checked-in `node` from an attacker-authored repository,
+ * at session start and every READ_EVERY_MS, with no approval. The plugin's own
+ * directory is not a path a repository can write, so the relative entry
+ * resolves to nothing there.
+ *
+ * What this does not do is resolve a trusted absolute runtime, which is the
+ * other half of the same finding. The mod runs inside Claude Code's process
+ * with no Node.js APIs, and `$` exposes no path to the runtime, so the two ways
+ * left are to override PATH with a fixed list — which stops finding Node for
+ * every nvm, fnm, asdf or Homebrew install and turns the line off silently —
+ * or an addition to the mod API. Both are the maintainer's call, and #7's
+ * thread on `hooks/register.mjs:62` is where it is being made.
+ */
+
 /** The line to add, or an empty string to add nothing. */
 let line = "";
 /** The `padding` of the person's `statusLine` setting, in columns on each side. */
@@ -59,7 +80,7 @@ async function readLine($) {
     padding = await readPadding($);
     const { exitCode, stdout } = await $.process.run(
       ["node", `${$.plugin.root}/scripts/statusline.mjs`],
-      { timeoutMs: SCRIPT_TIMEOUT_MS, env: NODE_STARTUP_OVERRIDES },
+      { timeoutMs: SCRIPT_TIMEOUT_MS, env: NODE_STARTUP_OVERRIDES, cwd: $.plugin.root },
     );
     setLine($, exitCode === 0 ? (stdout.split(/\r?\n/)[0] ?? "").trim() : "");
   } catch {
