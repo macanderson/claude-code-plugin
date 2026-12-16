@@ -21,4 +21,4 @@ Start an agent in a cloud sandbox that picks up where this session stops. The sa
 3. **Pick the sandbox.** Call `list_sandbox_runtimes`. If there is none, run `/oxagen:sandbox-template` first. Use the harness and size from `$ARGUMENTS`, or ask. Default to `claude-code`, and the runtime's own size.
 4. **Confirm.** Show the repository, the branch, the harness, the runtime, the size and its price. Ask "Start the handoff run?" and wait for a yes.
 5. **Launch.** Call `launch_sandbox_run` with the harness, the workspace slug from `oxagen workspace current --json`, the repository as `owner/name`, the branch, the runtime when there is more than one, and the prompt.
-6. **Report.** Call `get_sandbox_run` and give the run ID, its state, and the link to the run in Oxagen. Tell the person that `oxagen sandbox attach <run>` opens its terminal.
+6. **Report.** Call `get_sandbox_run` and give the run ID, its state, and the link to the run in Oxagen. Tell the person that `oxagen sandbox attach <run>` opens its terminal, and offer `/oxagen:watch-run`, which tells them when the run needs them or ends.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "oxagen",
-  "version": "1.1.0",
+  "version": "1.6.0",
   "description": "Set up Oxagen from Claude Code and work with it without leaving the terminal: your queue, your workspace's steering records, cloud sandbox templates, and chat with stella, Oxagen's in-app agent.",
   "author": {
     "name": "Oxagen",
@@ -23,6 +23,7 @@
     "hosts": [
       "api.oxagen.sh",
       "app.oxagen.sh",
+      "mcp.oxagen.sh",
       "registry.npmjs.org"
     ]
   }
