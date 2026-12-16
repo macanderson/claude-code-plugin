@@ -19,6 +19,7 @@
     "mcp"
   ],
   "skills": "./skills/",
+  "commands": [],
   "hooks": "./hooks/codex-hooks.json",
   "interface": {
     "displayName": "Oxagen",
