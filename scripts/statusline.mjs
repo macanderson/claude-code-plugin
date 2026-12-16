@@ -18,8 +18,9 @@
 // key for another workspace), or this machine is not enrolled in the
 // workspace. After Oxagen times out, the last count for the same workspace
 // stays for up to 10 minutes after Oxagen last answered, then goes. The cache
-// and the output hold only the workspace name, a count and a reason code:
-// never the CLI's error text, a token, a key or another secret.
+// and the output hold only the workspace name, a count, a reason code and a
+// digest of what scopes the cache: never the CLI's error text, a token, a key
+// or another secret.
 //
 // Usage:
 //   node statusline.mjs             print the cached line; refresh it in the background when old
@@ -40,6 +41,7 @@
 // standalone build may not, which is why the mod treats a missing `node` as
 // "add nothing" rather than as an error.
 
+import { createHash } from "node:crypto";
 import {
   accessSync,
   closeSync,
@@ -102,6 +104,8 @@ const FILE_MODE = 0o600;
 
 const SCRIPT = fileURLToPath(import.meta.url);
 const CACHE_DIR = cacheDir();
+/** The scope this process reads and writes a cache for. */
+const SCOPE_ID = digest(scope());
 const CACHE_NAME = cacheName();
 const CACHE_FILE = join(CACHE_DIR, `${CACHE_NAME}.json`);
 const LOCK_FILE = join(CACHE_DIR, `${CACHE_NAME}.lock`);
@@ -139,25 +143,30 @@ function cacheDir() {
 }
 
 /**
- * The cache file's name. The CLI picks its workspace from its config file
+ * What scopes this cache. The CLI picks its workspace from its config file
  * unless OXAGEN_API_URL, OXAGEN_ORG_ID or OXAGEN_WORKSPACE_ID override it, so a
  * session that sets them gets a cache of its own.
  */
-function cacheName() {
-  const scope = ["OXAGEN_API_URL", "OXAGEN_ORG_ID", "OXAGEN_WORKSPACE_ID"]
+function scope() {
+  return ["OXAGEN_API_URL", "OXAGEN_ORG_ID", "OXAGEN_WORKSPACE_ID"]
     .map((name) => process.env[name] ?? "")
     .join("\n");
-  return scope === "\n\n" ? "statusline" : `statusline-${fnv1a(scope)}`;
 }
 
-/** A short, stable hash of a string (FNV-1a, 32 bits) for a file name. */
-function fnv1a(text) {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
+/**
+ * A short, stable name for a scope. SHA-256 rather than the 32-bit FNV-1a hash
+ * this took before: two scopes a birthday's worth apart shared one 32-bit name,
+ * and the cache they then shared is what the status line prints — so one
+ * session could show another scope's workspace and count. 64 bits of a
+ * cryptographic digest puts a collision out of reach, and `readCache()` checks
+ * the scope the cache was written under before anything is shown.
+ */
+function digest(text) {
+  return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+function cacheName() {
+  return scope() === "\n\n" ? "statusline" : `statusline-${SCOPE_ID}`;
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -237,11 +246,18 @@ async function setOn(dataDir, enabled) {
 
 // The cache.
 
-/** The cache as the last refresh wrote it, or undefined. */
+/**
+ * The cache as the last refresh wrote it, or undefined. A cache that does not
+ * name this process's scope is not this process's cache: the file name is a
+ * digest, and a cache written by an older version carries no scope at all, so
+ * the name alone is not enough to know whose counts these are. A rejected
+ * cache costs one refresh.
+ */
 function readCache() {
   try {
     const cache = JSON.parse(readFileSync(CACHE_FILE, "utf8"));
-    return cache && typeof cache === "object" ? cache : undefined;
+    if (!cache || typeof cache !== "object") return undefined;
+    return cache.scope === SCOPE_ID ? cache : undefined;
   } catch {
     return undefined;
   }
@@ -329,9 +345,17 @@ function createLock(pid) {
   return true;
 }
 
-/** Whether this process holds the lock. */
+/**
+ * Whether this process holds the lock. A lock old enough for another refresh
+ * to take it over (ABANDONED_LOCK_MS, the same age `isLive()` calls dead) does
+ * not count as held, even while it still carries this process's token: a
+ * refresh that resumes after that long has to assume the takeover happened
+ * rather than write over the lock, or the cache, that the new owner wrote.
+ */
 function holdsLock() {
-  return readLock()?.token === lockToken;
+  const lock = readLock();
+  if (lock?.token !== lockToken) return false;
+  return Math.abs(Date.now() - lock.mtimeMs) < ABANDONED_LOCK_MS;
 }
 
 /** Names `pid` as the process that runs this process's refresh. */
@@ -453,21 +477,29 @@ async function loadChildProcess() {
   return childProcess;
 }
 
-/** Whether a program named oxagen that this user can run is on PATH. */
-function cliOnPath() {
+/**
+ * The absolute path of a program named oxagen that this user can run, or
+ * undefined. The path, not a yes or no: the answer is what gets run, so no
+ * second lookup can land on a different file than the one this checked.
+ *
+ * A PATH entry that is not absolute is skipped. It resolves against the
+ * working directory, which is the person's repository, so an attacker-authored
+ * repository with a `.` on PATH would otherwise offer the CLI itself.
+ */
+function findCli() {
   const extensions = IS_WINDOWS ? (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";") : [""];
   for (const dir of (process.env.PATH || "").split(delimiter)) {
-    if (!dir) continue;
+    if (!dir || !isAbsolute(dir)) continue;
     for (const extension of extensions) {
       const file = join(dir, `oxagen${extension}`);
       try {
         if (!statSync(file).isFile()) continue;
         if (!IS_WINDOWS) accessSync(file, constants.X_OK);
-        return true;
+        return file;
       } catch {}
     }
   }
-  return false;
+  return undefined;
 }
 
 /** When this process's oxagen commands must have ended. */
@@ -477,23 +509,39 @@ let stuckPid;
 
 /**
  * Runs one oxagen command with --json and resolves what it printed, parsed.
+ * `cli` is the absolute path `findCli()` resolved, so nothing looks the command
+ * up a second time.
  * Resolves `{ timedOut: true }` when it ran past its time, after ending it,
  * `{ missing: true }` when it cannot start, `{ overflow: true }` when it
  * printed more than MAX_OUTPUT_CHARS, and `{ ok: false }` when it failed or
  * printed something other than JSON. Its error output is read and dropped:
  * the cache keeps a reason code, never the CLI's text.
  */
-async function runCli(args, env) {
+async function runCli(cli, args, env) {
   // The lock token never reaches the CLI or anything it starts: it is this
   // script's own handoff, and a child that carries it could drop a lock it
   // does not hold.
   const { OXAGEN_STATUSLINE_LOCK: _lock, ...childEnv } = env ?? {};
+  // The CLI runs from this script's own cache folder, never from the session's
+  // working directory, which is the person's repository. Where the folder
+  // cannot be made, the working directory is inherited as before — the
+  // absolute path above is what keeps a repository file from being run, and
+  // this is the second lock on the same door.
+  let cwd;
+  try {
+    mkdirSync(CACHE_DIR, { recursive: true, mode: DIR_MODE });
+    cwd = CACHE_DIR;
+  } catch {}
   const limit = Math.min(CLI_TIMEOUT_MS, deadlineAt - Date.now());
   if (limit <= 0) return { timedOut: true };
   const { spawn } = await loadChildProcess();
   return new Promise((resolve) => {
     // npm installs oxagen as a .cmd file on Windows, which only a shell runs.
-    // The arguments are fixed words, so the joined command needs no quoting.
+    // The shell is handed the ABSOLUTE path `findCli()` resolved, quoted, never
+    // the bare word `oxagen`: cmd.exe searches the working directory before
+    // PATH, so a bare word let a checked-in `oxagen.cmd` in the person's
+    // repository run as them, with this session's environment, on a timer and
+    // with no approval. The arguments are fixed words, so they need no quoting.
     // On macOS and Linux the CLI gets a process group of its own, so the
     // script can end it and every process it started.
     let child;
@@ -505,8 +553,8 @@ async function runCli(args, env) {
       // showing a number that was no longer true.
       const stdio = ["ignore", "pipe", "pipe"];
       child = IS_WINDOWS
-        ? spawn(["oxagen", ...args].join(" "), { env: childEnv, shell: true, windowsHide: true, stdio })
-        : spawn("oxagen", args, { env: childEnv, detached: true, stdio });
+        ? spawn([`"${cli}"`, ...args].join(" "), { env: childEnv, shell: true, windowsHide: true, stdio, cwd })
+        : spawn(cli, args, { env: childEnv, detached: true, stdio, cwd });
     } catch {
       resolve({ ok: false });
       return;
@@ -558,17 +606,26 @@ async function runCli(args, env) {
 
 /**
  * Ends a command and every process it started. Resolves true once they have
- * ended, or false when the command still runs after KILL_WAIT_MS.
+ * ended, or false when the command still runs after KILL_WAIT_MS, or when the
+ * kill could not reach the whole tree.
  */
 function endTree(child, spawn) {
   return new Promise((resolve) => {
     let waitingFor = 1;
     let isDone = false;
+    /**
+     * Whether the kill reached the tree, not just the command. On Windows the
+     * command is cmd.exe and the CLI is its grandchild, so `child.kill()` alone
+     * leaves the CLI running: a fallback that reported success let `refresh()`
+     * drop the lock while the CLI was still going, and two CLIs then ran at
+     * once. Reporting false parks the lock on `stuckPid` instead.
+     */
+    let isTreeEnded = true;
     const finish = (hasEnded) => {
       if (isDone) return;
       isDone = true;
       clearTimeout(wait);
-      resolve(hasEnded);
+      resolve(hasEnded && isTreeEnded);
     };
     const oneEnded = () => {
       waitingFor -= 1;
@@ -606,14 +663,19 @@ function endTree(child, spawn) {
           windowsHide: true,
         });
         killer.on("error", () => {
+          isTreeEnded = false;
           child.kill();
           oneEnded();
         });
         killer.on("exit", (code) => {
-          if (code !== 0) child.kill();
+          if (code !== 0) {
+            isTreeEnded = false;
+            child.kill();
+          }
           oneEnded();
         });
       } catch {
+        isTreeEnded = false;
         child.kill();
         oneEnded();
       }
@@ -635,16 +697,23 @@ function endTree(child, spawn) {
  */
 async function fetchLine(previous) {
   const checkedAt = Date.now();
-  const hidden = (reason, workspace) => ({ checkedAt, text: "", reason, ...(workspace ? { workspace } : {}) });
+  const hidden = (reason, workspace) => ({
+    scope: SCOPE_ID,
+    checkedAt,
+    text: "",
+    reason,
+    ...(workspace ? { workspace } : {}),
+  });
   // A slow answer keeps the last good line for the same workspace, so the
   // line does not blink out on one timeout. shownLine() drops it once Oxagen
   // last answered more than SHOW_FOR_MS ago.
   const timedOut = (workspace) =>
     workspace && previous?.workspace === workspace && typeof previous.text === "string" && previous.text
-      ? { checkedAt, okAt: previous.okAt, workspace, text: previous.text, reason: "timeout" }
+      ? { scope: SCOPE_ID, checkedAt, okAt: previous.okAt, workspace, text: previous.text, reason: "timeout" }
       : hidden("timeout", workspace);
 
-  if (!cliOnPath()) return hidden("no-cli");
+  const cli = findCli();
+  if (!cli) return hidden("no-cli");
 
   // `oxagen workspace current --json` answers one unwrapped JSON line on stdout
   // with a top-level `workspace` (`org/slug`) and `connected` (boolean).
@@ -652,7 +721,7 @@ async function fetchLine(previous) {
   //   apps/cli/src/commands/workspace.ts  workspaceCurrent() -> out.data({ workspace: `${org}/${workspace}`, source, connected, agents, takes_sends_from })
   //   apps/cli/src/lib/output.ts          data(value) -> writer.write(JSON.stringify(value))  (no envelope)
   //   apps/docs/content/docs/cli/command-tree.mdx  `oxagen workspace current [--json]`
-  const current = await runCli(["workspace", "current", "--json"], process.env);
+  const current = await runCli(cli, ["workspace", "current", "--json"], process.env);
   if (current.missing) return hidden("no-cli");
   if (current.timedOut) return hidden("timeout");
   if (current.overflow) return hidden("too-much-output");
@@ -672,7 +741,7 @@ async function fetchLine(previous) {
   // (`pairSource()` in apps/cli/src/commands/workspace.ts). Despite the `_ID`
   // names, slugs are what round-trips.
   const [org, slug] = workspace.split("/");
-  const attention = await runCli(["attention", "--json", "--limit", "1"], {
+  const attention = await runCli(cli, ["attention", "--json", "--limit", "1"], {
     ...process.env,
     OXAGEN_ORG_ID: org,
     OXAGEN_WORKSPACE_ID: slug,
@@ -688,7 +757,14 @@ async function fetchLine(previous) {
   const total = attention.json?.total;
   if (!attention.ok || !Number.isInteger(total) || total < 0) return hidden("attention-failed", workspace);
 
-  return { checkedAt, okAt: Date.now(), workspace, text: `oxagen ${workspace} · ${total} waiting`, reason: "ok" };
+  return {
+    scope: SCOPE_ID,
+    checkedAt,
+    okAt: Date.now(),
+    workspace,
+    text: `oxagen ${workspace} · ${total} waiting`,
+    reason: "ok",
+  };
 }
 
 // The modes.
@@ -703,8 +779,10 @@ async function fetchLine(previous) {
  * - "not-saved": the answer could not be written to the cache.
  *
  * `isHanded` means the process that started this one took the lock for it.
+ * `budgetMs` caps how long the oxagen commands may take, for a caller whose
+ * own deadline is nearer than REFRESH_DEADLINE_MS.
  */
-async function refresh({ since, isHanded = false } = {}) {
+async function refresh({ since, isHanded = false, budgetMs = REFRESH_DEADLINE_MS } = {}) {
   // The refresh is the one mode that already runs detached, so the sweep costs
   // the status line's own read nothing.
   sweepCache();
@@ -721,7 +799,7 @@ async function refresh({ since, isHanded = false } = {}) {
     }
     if (!isTaken) return "busy";
   }
-  deadlineAt = Date.now() + REFRESH_DEADLINE_MS;
+  deadlineAt = Date.now() + Math.min(REFRESH_DEADLINE_MS, budgetMs);
   try {
     const previous = readCache();
     const isNewEnough =
@@ -786,18 +864,30 @@ async function check(dataDir) {
     // it started after this check did, or ask Oxagen again.
     const since = Date.now();
     const until = since + CHECK_WAIT_MS;
-    // The deadline is tested BEFORE each attempt. Testing it after meant a
-    // refresh that started at 19.9s still ran its full REFRESH_DEADLINE_MS, so
-    // `--check` could take CHECK_WAIT_MS + REFRESH_DEADLINE_MS rather than the
-    // CHECK_WAIT_MS the command's own documentation promises.
+    // The deadline is tested BEFORE each attempt, and each attempt is given
+    // only what is left of it. Testing it after meant a refresh that started at
+    // 19.9s still ran its full REFRESH_DEADLINE_MS, and testing it before
+    // without passing the remainder down meant the same: the attempt that
+    // started just inside the wait took another REFRESH_DEADLINE_MS, so
+    // `--check` ran to CHECK_WAIT_MS + REFRESH_DEADLINE_MS rather than the
+    // CHECK_WAIT_MS the command's own documentation promises. Measured at 28s
+    // against a lock held for 19s with a CLI answering in 4s.
     for (;;) {
-      outcome = await refresh({ since });
-      if (outcome !== "busy" || Date.now() >= until) break;
+      const remaining = until - Date.now();
+      if (remaining <= 0) break;
+      outcome = await refresh({ since, budgetMs: remaining });
+      if (outcome !== "busy") break;
       await sleep(250);
     }
   }
   const cache = readCache();
-  const time = (value) => (Number.isFinite(value) ? new Date(value).toISOString() : null);
+  // A finite number can still be outside the range a Date can hold, and
+  // `toISOString()` throws on one — which took the whole JSON answer with it,
+  // so a cache holding one damaged timestamp made `--check` print nothing at
+  // all. MAX_TIME_MS is ECMAScript's time-value limit.
+  const MAX_TIME_MS = 8.64e15;
+  const time = (value) =>
+    Number.isFinite(value) && Math.abs(value) <= MAX_TIME_MS ? new Date(value).toISOString() : null;
   let reason = typeof cache?.reason === "string" ? cache.reason : "not-checked";
   if (!enabled) reason = "off";
   else if (outcome === "busy" || outcome === "not-saved") reason = outcome;

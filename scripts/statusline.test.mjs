@@ -8,6 +8,7 @@
 // passes after it.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +17,13 @@ import { execFileSync } from "node:child_process";
 import test from "node:test";
 
 const SCRIPT = fileURLToPath(new URL("./statusline.mjs", import.meta.url));
+
+/**
+ * The scope the script reads and writes a cache for here. `env()` below unsets
+ * all three OXAGEN_* variables, so the scope is three empty values joined by
+ * newlines, and the script shows only a cache that names this digest.
+ */
+const SCOPE_ID = createHash("sha256").update("\n\n").digest("hex").slice(0, 16);
 
 /**
  * The cache folder the script resolves under a given home, per platform. The
@@ -69,13 +77,15 @@ function run(home, args = []) {
   });
 }
 
+/** Writes the cache file, as the script's own refresh writes it. */
+function writeCache(cache, fields) {
+  writeFileSync(join(cache, "statusline.json"), `${JSON.stringify({ scope: SCOPE_ID, ...fields })}\n`);
+}
+
 /** A cache that is fresh and holds a line, so the print path shows it and starts no refresh. */
 function freshCache(cache, text = "oxagen acme/payments · 3 waiting") {
   const now = Date.now();
-  writeFileSync(
-    join(cache, "statusline.json"),
-    `${JSON.stringify({ checkedAt: now, okAt: now, workspace: "acme/payments", text, reason: "ok" })}\n`,
-  );
+  writeCache(cache, { checkedAt: now, okAt: now, workspace: "acme/payments", text, reason: "ok" });
 }
 
 test("a written cache does not turn the line off (witness for the choice/cache collision)", () => {
@@ -114,22 +124,55 @@ test("the choice and the cache are different files", () => {
 test("a damaged cache cannot send control codes or an unbounded line", () => {
   const { home, cache } = sandbox();
   const now = Date.now();
-  writeFileSync(
-    join(cache, "statusline.json"),
-    `${JSON.stringify({
-      checkedAt: now,
-      okAt: now,
-      workspace: "acme/payments",
-      text: `\u001b[31mred\u0007${"x".repeat(5000)}`,
-      reason: "ok",
-    })}\n`,
-  );
+  writeCache(cache, {
+    checkedAt: now,
+    okAt: now,
+    workspace: "acme/payments",
+    text: `\u001b[31mred\u0007${"x".repeat(5000)}`,
+    reason: "ok",
+  });
   const line = run(home).trim();
   // Non-empty first: a line the script declined to print passes the two checks
   // below for the wrong reason, which is exactly what the collision bug did.
   assert.ok(line.length > 0, "the line must still print");
   assert.ok(!/[\u0000-\u001f\u007f-\u009f]/.test(line), "control characters must be stripped");
   assert.ok(line.length <= 200, `line must be capped, got ${line.length}`);
+});
+
+test("a cache written for another scope is not shown", () => {
+  const { home, cache } = sandbox();
+  const now = Date.now();
+  // The file name is a digest of the scope, so a collision — or a cache an older
+  // version left without a scope at all — puts another scope's workspace and
+  // count at this scope's path. The stored scope is what settles whose counts
+  // these are, and these are not this process's.
+  writeCache(cache, {
+    scope: "0".repeat(16),
+    checkedAt: now,
+    okAt: now,
+    workspace: "other/workspace",
+    text: "oxagen other/workspace · 9 waiting",
+    reason: "ok",
+  });
+  assert.equal(run(home).trim(), "", "a cache from another scope must not reach the status line");
+});
+
+test("--check answers even when a cached timestamp is outside a Date's range", () => {
+  const { home, cache } = sandbox();
+  // Finite, so the old range check let it through, and far enough ahead that
+  // the refresh reads the cache as newer than this check and leaves it alone.
+  // `new Date(1e300).toISOString()` throws, and the throw took the whole JSON
+  // answer with it: `--check` printed nothing at all and exited non-zero.
+  writeCache(cache, {
+    checkedAt: 1e300,
+    okAt: Date.now(),
+    workspace: "acme/payments",
+    text: "oxagen acme/payments · 3 waiting",
+    reason: "ok",
+  });
+  const state = JSON.parse(run(home, ["--check"]));
+  assert.equal(state.checkedAt, null, "a timestamp a Date cannot hold reads as null");
+  assert.equal(state.line, "oxagen acme/payments · 3 waiting", "the rest of the answer still arrives");
 });
 
 test("--data-dir refuses to swallow the next flag", () => {

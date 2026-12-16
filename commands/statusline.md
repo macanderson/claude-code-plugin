@@ -40,7 +40,7 @@ Run:
 node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --check
 ```
 
-It asks Oxagen now, in the foreground, and prints JSON with `enabled`, `line`, `reason`, `checkedAt` and `okAt`. It runs two `oxagen` commands and may first wait for a refresh that is already running; `CHECK_WAIT_MS` and `REFRESH_DEADLINE_MS` in `scripts/statusline.mjs` are the two limits, and the script tests the wait before each attempt so the whole command stays inside the longer of them. `line` is what the status line shows now. `checkedAt` is when the plugin last asked Oxagen, and `okAt` is when Oxagen last answered. Report one of these:
+It asks Oxagen now, in the foreground, and prints JSON with `enabled`, `line`, `reason`, `checkedAt` and `okAt`. It runs two `oxagen` commands and may first wait for a refresh that is already running. `CHECK_WAIT_MS` in `scripts/statusline.mjs` is the bound on the whole command: the script tests that wait before each attempt and gives the attempt only what is left of it, so a refresh started just inside the wait cannot take another `REFRESH_DEADLINE_MS` on top. `line` is what the status line shows now. `checkedAt` is when the plugin last asked Oxagen, and `okAt` is when Oxagen last answered. Report one of these:
 
 - **`enabled` is false:** say the line is off, and that `/oxagen:statusline on` turns it on.
 - **`reason` is `ok`:** show the line, and say the status line shows it after their own. Give `okAt` as a time of day.

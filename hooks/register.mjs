@@ -79,24 +79,13 @@ function setLine($, next) {
  * own rows are never cut to make room.
  *
  * Claude Code's status line docs say a row must be four columns narrower than
- * the terminal, and two `padding`s narrower again, or Claude Code cuts it.
+ * the terminal, and two `padding`s narrower again, or Claude Code cuts it. A
+ * row of Oxagen's own is measured against that width too, because a cut row
+ * shows part of a count — "oxagen acme/payme" reads as a number that is not
+ * there, and nothing is better than a wrong number.
  */
-function withOxagen(theirs, ours, columns, maxRows, padding = 0) {
+export function withOxagen(theirs, ours, columns, maxRows, padding = 0) {
   const rowLimit = typeof maxRows === "number" && maxRows > 0 ? maxRows : 1;
-  // `text` is `string | null`, and a command that emits a trailing newline or a
-  // padding row is ordinary. Anything with no visible character is treated as
-  // no status line at all: joining onto it produced " · oxagen …", a leading
-  // separator on a row the person never wrote.
-  if (typeof theirs !== "string" || !theirs.trim()) {
-    return rowLimit >= 1 ? ours : undefined;
-  }
-  // Their own command already prints Oxagen's line.
-  if (theirs.includes(ours)) return undefined;
-  const rows = theirs.replace(/\n+$/, "").split("\n");
-  // Join onto the last row that has something on it, not onto a blank one.
-  let last = rows.length - 1;
-  while (last > 0 && !rows[last].trim()) last -= 1;
-  const joined = rows[last].trim() ? `${rows[last]} · ${ours}` : ours;
   // An unknown width fails OPEN. Computing `room = 0` from a missing width made
   // `width(joined) <= room` false for every non-empty line, and with `maxRows`
   // also missing `rowLimit` was 1, so `rows.length < rowLimit` was `1 < 1` and
@@ -106,13 +95,29 @@ function withOxagen(theirs, ours, columns, maxRows, padding = 0) {
   // the engine cuts that row at the terminal's edge if it has to.
   const isWidthKnown = typeof columns === "number" && columns > 0;
   const room = isWidthKnown ? columns - 4 - 2 * padding : 0;
+  /** Whether Oxagen's line fits on a row of its own. */
+  const fitsAlone = !isWidthKnown || width(ours) <= room;
+  // `text` is `string | null`, and a command that emits a trailing newline or a
+  // padding row is ordinary. Anything with no visible character is treated as
+  // no status line at all: joining onto it produced " · oxagen …", a leading
+  // separator on a row the person never wrote.
+  if (typeof theirs !== "string" || !theirs.trim()) {
+    return rowLimit >= 1 && fitsAlone ? ours : undefined;
+  }
+  // Their own command already prints Oxagen's line.
+  if (theirs.includes(ours)) return undefined;
+  const rows = theirs.replace(/\n+$/, "").split("\n");
+  // Join onto the last row that has something on it, not onto a blank one.
+  let last = rows.length - 1;
+  while (last > 0 && !rows[last].trim()) last -= 1;
+  const joined = rows[last].trim() ? `${rows[last]} · ${ours}` : ours;
   if (isWidthKnown && rows.length <= rowLimit && width(joined) <= room) {
     // Blank rows the person's own command wrote after `last` are theirs, so
     // they stay: cutting them rewrote their layout to make room for nothing.
     rows[last] = joined;
     return rows.join("\n");
   }
-  if (rows.length < rowLimit) {
+  if (rows.length < rowLimit && fitsAlone) {
     rows.push(ours);
     return rows.join("\n");
   }
@@ -127,13 +132,45 @@ function withOxagen(theirs, ours, columns, maxRows, padding = 0) {
 const WIDE =
   /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]|\p{Extended_Pictographic}/u;
 
+/**
+ * Text with no column of its own: combining marks, the zero-width joiner that
+ * builds one emoji out of several, variation selectors, and the other
+ * zero-width formatting characters.
+ */
+const ZERO_WIDTH = /^[\p{M}\u200b-\u200f\u2060\ufe00-\ufe0f]+$/u;
+
+/**
+ * Grapheme clusters, so one emoji counts once however many code points built
+ * it. Counting code points made "é" written as e + U+0301 two columns and a
+ * family emoji six, so `withOxagen()` measured a row that fits as too wide and
+ * dropped Oxagen's line from a status line with room for it. `Intl.Segmenter`
+ * is ECMAScript rather than a Node API, so it is available in Claude Code's own
+ * runtime; where it is not, the count falls back to code points.
+ */
+const SEGMENTER =
+  typeof Intl?.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : undefined;
+
+/** The grapheme clusters of a string, or its code points without a segmenter. */
+function* clusters(text) {
+  if (!SEGMENTER) {
+    yield* text;
+    return;
+  }
+  for (const { segment } of SEGMENTER.segment(text)) yield segment;
+}
+
 /** The columns a row takes on screen, without its color codes and links. */
-function width(row) {
+export function width(row) {
   const plain = row
     .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
     .replace(/\u001b\[[0-9;:?]*[ -/]*[@-~]/g, "");
   let columns = 0;
-  for (const character of plain) columns += WIDE.test(character) ? 2 : 1;
+  for (const cluster of clusters(plain)) {
+    if (ZERO_WIDTH.test(cluster)) continue;
+    columns += WIDE.test(cluster) ? 2 : 1;
+  }
   return columns;
 }
 

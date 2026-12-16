@@ -122,7 +122,8 @@ hooks/
   run-hook.cmd        runs the hook with bash on macOS, Linux and Windows
 scripts/
   statusline.mjs      prints the status line text from its cache and refreshes the cache
-  statusline.test.mjs tests for it: `node --test scripts/statusline.test.mjs`
+  statusline.test.mjs tests for it, beside hooks/register.test.mjs for the mod:
+                      `node --test scripts/statusline.test.mjs hooks/register.test.mjs`
 ```
 
 ## Upgrading from 0.x
