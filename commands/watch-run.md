@@ -1,7 +1,7 @@
 ---
 description: "Watch an Oxagen cloud sandbox run in the background, and wake this session when the run needs you or ends. No model calls while it waits."
 argument-hint: "[sandbox or run id]"
-allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/watch-run" *), Bash(date +%s), Bash(oxagen workspace current:*), Bash(oxagen sandbox list:*), Bash(oxagen sandbox show:*), mcp__oxagen__get_sandbox_run, mcp__oxagen__list_interjections, mcp__oxagen__list_approvals
+allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/scripts/watch-run":*), Bash(date +%s), Bash(oxagen workspace current:*), Bash(oxagen sandbox list:*), Bash(oxagen sandbox show:*), mcp__oxagen__get_sandbox_run, mcp__oxagen__list_interjections, mcp__oxagen__list_approvals
 ---
 
 # /oxagen:watch-run
@@ -22,10 +22,12 @@ The watch only reads. Never launch, resume, steer or stop a run here, and never 
    bash "${CLAUDE_PLUGIN_ROOT}/scripts/watch-run" <run> --workspace-slug <workspace> --until <deadline>
    ```
 
+   `allowed-tools` names this invocation in the colon form CONTRIBUTING.md prescribes, the form every other command here uses. Whether a permission matcher expands `${CLAUDE_PLUGIN_ROOT}` is not established — Claude Code is documented to expand it in `hooks/hooks.json`, and nothing says a matcher does. If it does not, the rule matches nothing and the person is asked once before the watch starts. That is the safe direction, and it is worth checking against a loaded plugin (`claude --plugin-dir "$(pwd)"`) before anyone relies on the watch starting unattended.
+
    The Bash tool's own ceiling for a background command is 7200000 ms, so asking for more is refused or clamped. The deadline is not that number: `--until` carries the full 4 hours, and step 5 starts the watch again when the tool stops it first. The script needs `bash`, which Claude Code's Bash tool needs too, so it runs wherever that tool runs, Git for Windows' bash included. Nobody has run this on Windows yet.
 
    Tell the person in one line which run you are watching, the deadline as Unix seconds, and that you will say when it needs them, when it ends, or after 4 hours. Write the deadline down in that line: step 5 reads it back from there, which a later turn can still do after a compaction. Then end your turn. While it runs, do not read its output, sleep, or start a monitor. The wait is free only while this session does nothing.
-5. **Wake.** When the command exits, read its one line. It starts with `oxagen-watch outcome=<outcome>`, and the rest is the run's fields as `key=value` pairs. `questions=unread` or `approvals=unread` means those lists could not be read while the state read kept working: say so, because a question or an approval may be waiting that the watch could not see.
+5. **Wake.** When the command exits, read its one line. It starts with `oxagen-watch outcome=<outcome>`, and the rest is the run's fields as `key=value` pairs. A `-` is a field the watch never read: `questions=-` and `approvals=-` mean the lists were never asked for, which is what a watch started from a sandbox ID shows until the run has a run ID, and what a run that stayed paused shows throughout. `questions=unread` or `approvals=unread` means a list was asked for and could not be read while the state read kept working. Say so for either, because a question or an approval may be waiting that the watch could not see.
    - Every line the script prints carries `until=<unix seconds>`. Take the deadline from there, or from the line you wrote in step 4.
    - If the command printed no line **and exited 0**, Claude Code stopped it at its time limit for a background command. If the deadline has not passed, start it again with the same `--until`, and end your turn. Do this at most twice. On the third time, say the watch keeps being stopped, give the run's state, and let the person decide.
    - If the command printed no line **and exited non-zero**, it crashed: the script prints a line on every exit it controls. Say so, give the exit code, and do not start it again.
@@ -36,7 +38,7 @@ The watch only reads. Never launch, resume, steer or stop a run here, and never 
    | Outcome | What to tell the person |
    |---|---|
    | `question` | Call `list_interjections` with the run ID and `open: true`. Show each question as the agent wrote it, with its ID and when it expires. Tell the person to answer with `/oxagen:answer <question id>`. |
-   | `approval` | Call `list_approvals` with the run ID. Show only the tool calls still waiting on a person: the tool, what it would act on, and when it expires. The call takes no pending filter, so read each item's own status and leave out the ones already approved or denied. If none is still waiting, say the approval was decided while you were woken. Give the Run page link, where the person approves or denies it. |
+   | `approval` | Call `list_approvals` with the run ID. It lists the workspace's pending tool-call approvals and nothing else — its items carry no status field — so every item it answers with is still waiting. Show each one: the tool, what it would act on, and when it expires. An empty list means the approval was decided while you were woken; say so. Give the Run page link, where the person approves or denies it. |
    | `accounts` | Read `accountWait.state`. For `waiting`, give the time the next account is free in the person's time zone, and say the run continues by itself then. The watch wakes you for a `waiting` only when the run is paused on it or the wait outlasts the deadline, because a shorter one clears by itself. For `repair`, name the accounts and point to `oxagen credentials check <credential>`. For `exhausted`, say the run used every retry round Oxagen allows and failed. |
    | `paused` | Say why, from `waitingOn`, and how it resumes. `idle` and `operator` resume with **Resume run** on the Run page or `oxagen sandbox resume <run> --workspace-slug <workspace>`. `room` and `charge_retrying` resume by themselves. `budget` resumes when an org Owner raises the person's sandbox budget or the month turns. `wallet_needs_top_up` resumes once the wallet covers 10 minutes, and ends after 48 hours. Any other value: give it, and say the command does not know it. |
    | `ended` | Say whether it stopped or failed, and why, from `endReason` and `refusal`. Suggest `/oxagen:run <run id>` for its report. |

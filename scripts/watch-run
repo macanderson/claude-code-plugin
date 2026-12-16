@@ -19,17 +19,21 @@
 #   timeout    the deadline passed, 4 hours after the start by default
 #   error      the run could not be read: a refusal, or 5 failed reads in a row
 #
-# Every network read is bounded: `sandbox show` by a watchdog in this script,
-# the `mcp call` reads by --timeout-ms. A read that does not answer counts as a
-# failed read, so a wedged socket can never hold the loop past the deadline.
+# Every network read is bounded by the same watchdog in this script, because the
+# CLI's own --timeout-ms is a promise this watch cannot depend on. A read that
+# does not answer counts as a failed read, so a wedged socket can never hold the
+# loop past the deadline.
 #
 # The line is key=value pairs, for the agent that started the watch:
 #
 #   oxagen-watch outcome=question sandbox=sbx_... run=tse_... state=running ...
 #
 # `until=` carries the deadline in Unix seconds, so the agent can start the
-# watch again with the same one after Claude Code stops it. `questions=unread`
-# or `approvals=unread` means those lists could not be read while the state
+# watch again with the same one after Claude Code stops it. A `-` is a field the
+# watch never read, so `questions=-` means the lists were never asked for — a
+# watch given a sandbox ID shows that until the run has a run ID, and a run that
+# stays paused shows it throughout. `questions=unread`
+# or `approvals=unread` means those lists were asked for and could not be read while the state
 # read kept working, which still catches every terminal outcome.
 #
 # Usage:
@@ -58,6 +62,10 @@ MAX_CHECK_FAILURES=40
 READ_TIMEOUT=30
 # An approval pending now is still pending 30 seconds from now, so the two list
 # reads run every other cycle. That is two CLI starts a minute rather than four.
+# The gate below is `cycle % MCP_EVERY -eq 0` with `cycle` counted before the
+# test, so 1 means every cycle. It was `-eq 1`, under which MCP_EVERY=1 — the
+# natural "check every cycle" value — made the condition never true and turned
+# the question and approval checks off without a word.
 MCP_EVERY=2
 
 run=""
@@ -107,6 +115,16 @@ refuse() {
 # sees them.
 NODE_PARSE='
 const mode = process.argv[1];
+// Whatever the CLI printed is echoed into the line the session reads, and that
+// line lands in a transcript. The CLI is not meant to print a credential, so
+// this is a backstop rather than a fix for a known leak: a signed URL with a
+// query token, an Authorization header quoted back in an error, or a long
+// opaque run of base64 or hex all go before the text leaves this script.
+const redact = (s) =>
+  String(s)
+    .replace(/\b(token|key|secret|password|authorization|bearer|api[_-]?key)\b\s*[=:]\s*\S+/gi, "$1=[redacted]")
+    .replace(/\b[A-Za-z0-9_-]{40,}\b/g, "[redacted]")
+    .replace(/\b[0-9a-f]{32,}\b/gi, "[redacted]");
 let text = "";
 process.stdin.on("data", (d) => (text += d)).on("end", () => {
   const clean = (v) =>
@@ -119,7 +137,7 @@ process.stdin.on("data", (d) => (text += d)).on("end", () => {
     const line =
       text.split("\n").map((l) => l.trim()).filter((l) => l.length > 0).pop() || "";
     process.stdout.write(
-      line
+      redact(line)
         .replace(/"/g, String.fromCharCode(39))
         .replace(/[\\\r\n\t]/g, " ")
         .slice(0, 300) + "\n",
@@ -138,8 +156,12 @@ process.stdin.on("data", (d) => (text += d)).on("end", () => {
     const w = r.accountWait || null;
     // nextEligibleAt goes out twice: as it came, for the report, and as Unix
     // seconds, so the loop can compare it with the deadline without parsing a
-    // timestamp in bash.
-    const at = w && w.nextEligibleAt ? Date.parse(w.nextEligibleAt) : NaN;
+    // timestamp in bash. The contract declares it string | null
+    // (docs/capabilities/schemas/get_sandbox_run.json, run.accountWait), so
+    // Date.parse is the whole job; a number would read as NaN, and NaN means
+    // "unreadable", which the loop treats as a reason to wake. Guessing a unit
+    // for a number the contract forbids would be worse than waking.
+    const at = w && typeof w.nextEligibleAt === "string" ? Date.parse(w.nextEligibleAt) : NaN;
     const fields = [
       r.sandboxId, r.runId, r.state, r.waitingOn,
       w && w.state, w && w.nextEligibleAt,
@@ -155,17 +177,22 @@ process.stdin.on("data", (d) => (text += d)).on("end", () => {
       try { body = JSON.parse(json.content[0].text); } catch { process.exit(3); }
     }
     if (!body || !Array.isArray(body.items)) process.exit(3);
-    // Count only what still waits on somebody. list_interjections is asked for
-    // open items; list_approvals takes no such filter here, so an item that
-    // carries a status is read rather than assumed. Without this, a run that
-    // was ever approved would wake the session on the first poll, every poll.
-    // An item with no status field is from a list already scoped to pending.
-    const waiting = (it) => {
-      const v = it && (it.status || it.state || it.decision || it.resolution);
-      if (typeof v !== "string") return true;
-      return /^(pending|open|waiting|requested|awaiting|unresolved)/i.test(v);
-    };
-    process.stdout.write(String(body.items.filter(waiting).length) + "\n");
+    // Both lists are scoped by the server, so every item they answer with is
+    // one that still waits on somebody, and there is nothing here to filter.
+    // Verified against oxageninc/product:
+    //   docs/capabilities/schemas/list_approvals.json — it lists PENDING
+    //     tool-call approvals and nothing else. An item carries id, runId,
+    //     tool, requester, createdAt, expiresAt, mandateId, autoEligibility,
+    //     chain, target and hookCall — no status, state, decision or
+    //     resolution field exists on it.
+    //   docs/capabilities/schemas/list_interjections.json — input `open`
+    //     (boolean, default true), which the caller below passes; an item
+    //     carries answeredAt and answer, and likewise no status field.
+    // A client-side status allowlist over that is dead on the fields it names
+    // and, where any of them ever appears under a spelling not on the list,
+    // subtracts a real item and leaves the session asleep — which is the
+    // failure this command exists to prevent. It is gone.
+    process.stdout.write(String(body.items.length) + "\n");
   } else if (mode === "error") {
     const code = json && (json.code || (json.error && json.error.code));
     const said = json && (json.message || (json.error && json.error.message));
@@ -213,6 +240,11 @@ if [ -z "$until_at" ]; then
     until_at=$((start_at + DEFAULT_HOURS * 3600))
 fi
 [[ "$until_at" =~ ^[0-9]+$ ]] || refuse "--until takes a time in Unix seconds."
+# The header and the report both promise four hours, and a caller-supplied
+# deadline was not held to it.
+if [ "$until_at" -gt "$((start_at + DEFAULT_HOURS * 3600))" ]; then
+    refuse "--until is more than $DEFAULT_HOURS hours out. Watch for at most that long, then start another watch."
+fi
 command -v oxagen >/dev/null 2>&1 ||
     refuse "The oxagen CLI is not on PATH. Run /oxagen:setup."
 command -v node >/dev/null 2>&1 ||
@@ -225,9 +257,26 @@ esac
 
 err_file=$(mktemp "${TMPDIR:-/tmp}/oxagen-watch.XXXXXX") || refuse "Could not make a temporary file."
 out_file=$(mktemp "${TMPDIR:-/tmp}/oxagen-watch.XXXXXX") || refuse "Could not make a temporary file."
-# EXIT alone leaks both files when Claude Code kills the background command at
-# its time limit, which is the ordinary end of a long watch.
-trap 'rm -f "$err_file" "$out_file"' EXIT INT TERM
+# A bash trap handler runs and then execution RESUMES, so a handler that only
+# removes the files made the watch unkillable by SIGTERM: it kept polling until
+# SIGKILL, as an orphan spawning two `oxagen` processes a minute for the rest of
+# its four hours, and the loop's next `: >"$out_file"` recreated both files at
+# the umask — 0644, holding the `sandbox show` body, at a path already visible
+# to anything that can list the temp folder, with a symlink window in the gap.
+# Each signal handler now exits. EXIT alone still leaks both files when Claude
+# Code kills the background command at its time limit, which is the ordinary end
+# of a long watch, so EXIT keeps a handler of its own.
+child_pid=""
+sleep_pid=""
+cleanup() {
+    # A SIGKILLed parent orphans run_bounded's child, so take it down first.
+    [ -n "$child_pid" ] && kill -TERM "$child_pid" 2>/dev/null
+    [ -n "$sleep_pid" ] && kill -TERM "$sleep_pid" 2>/dev/null
+    rm -f "$err_file" "$out_file"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 130' INT
 
 # Runs a command with a wall-clock bound and returns 124 when it passes.
 # `oxagen sandbox show` takes no --timeout-ms, and stock macOS ships no
@@ -240,6 +289,7 @@ run_bounded() {
     : >"$err_file"
     "$@" >"$out_file" 2>"$err_file" &
     pid=$!
+    child_pid="$pid"
     waited=0
     while kill -0 "$pid" 2>/dev/null; do
         if [ "$waited" -ge "$limit" ]; then
@@ -254,6 +304,7 @@ run_bounded() {
     done
     wait "$pid"
     status=$?
+    child_pid=""
     return $status
 }
 
@@ -273,9 +324,15 @@ last_words() {
 
 # How many items one MCP list tool answers for the run, or a failed status.
 count_items() {
-    local out
-    out=$(oxagen mcp call "$1" --timeout-ms 30000 --input "$2" 2>"$err_file") || return 1
-    printf '%s' "$out" | node -e "$NODE_PARSE" count
+    # --timeout-ms alone is the CLI's own promise, and the watch cannot depend
+    # on it: a stalled stdio handshake, a DNS wedge or an older CLI that parses
+    # the flag without honouring it held the loop for as long as the hang, so it
+    # never reached its deadline check and the session was never woken. The same
+    # watchdog that bounds `sandbox show` bounds these reads. It also gives the
+    # read its own stdout file, so a failure no longer reports the successful
+    # state read as "the last error".
+    run_bounded "$READ_TIMEOUT" oxagen mcp call "$1" --timeout-ms 30000 --input "$2" || return 1
+    node -e "$NODE_PARSE" count <"$out_file"
 }
 
 read_failures=0
@@ -315,6 +372,15 @@ while :; do
                 ;;
             queued | creating | running) ;;
             *)
+                # The two lists above are the whole enum, not a guess:
+                # docs/capabilities/schemas/get_sandbox_run.json declares
+                # run.state as exactly
+                # ["queued","creating","running","paused","stopped","failed"],
+                # and `oxagen sandbox list --state` offers the same six. So this
+                # arm is reachable only if the contract grows a state, and then
+                # waking the person is the right answer. (run.shared.state is a
+                # different enum — active|idle|starting|paused|ended — for a
+                # shared checkout, and is not what this reads.)
                 finish changed
                 ;;
         esac
@@ -326,10 +392,13 @@ while :; do
                 # the sandbox keeps running, so waking the person costs a model
                 # turn to tell them nothing is needed and asks them to re-watch.
                 # Wake only when the run is paused on it, when the wait outlasts
-                # the deadline, or when its end could not be read.
-                if [ "$state" = "paused" ] ||
-                    [ "$accounts_free_secs" = "-" ] ||
-                    [ "$accounts_free_secs" -ge "$until_at" ]; then
+                # the deadline, or when its end could not be read. A paused run
+                # that is already resuming is on its way back, exactly as the
+                # `paused` arm above reads it, so it is not a wake either.
+                if [ "$resuming" != "yes" ] &&
+                    { [ "$state" = "paused" ] ||
+                        [ "$accounts_free_secs" = "-" ] ||
+                        [ "$accounts_free_secs" -ge "$until_at" ]; }; then
                     finish accounts
                 fi
                 ;;
@@ -337,7 +406,7 @@ while :; do
 
         cycle=$((cycle + 1))
         if [ "$run_id" != "-" ] && [ "$state" != "paused" ] &&
-            [ $((cycle % MCP_EVERY)) -eq 1 ]; then
+            [ $((cycle % MCP_EVERY)) -eq 0 ]; then
             if questions=$(count_items list_interjections "{\"runId\":\"$run_id\",\"open\":true,\"limit\":100}") &&
                 approvals=$(count_items list_approvals "{\"runId\":\"$run_id\",\"limit\":100}"); then
                 check_failures=0
@@ -389,5 +458,16 @@ while :; do
     now=$(date +%s)
     wait_for=$((until_at - now))
     [ "$wait_for" -gt "$INTERVAL" ] && wait_for=$INTERVAL
-    [ "$wait_for" -gt 0 ] && sleep "$wait_for"
+    if [ "$wait_for" -gt 0 ]; then
+        # The sleep runs in the background and the script waits on it, because
+        # bash defers a trap until the current FOREGROUND command returns while
+        # `wait` is interruptible. A plain `sleep 30` here is what made the
+        # watch look unkillable: SIGTERM sat in the queue for up to a full
+        # interval, and anything that gave up before then escalated to SIGKILL
+        # and orphaned the CLI child.
+        sleep "$wait_for" &
+        sleep_pid=$!
+        wait "$sleep_pid" 2>/dev/null
+        sleep_pid=""
+    fi
 done
