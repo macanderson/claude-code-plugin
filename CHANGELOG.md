@@ -7,6 +7,23 @@ the parent platform release.
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-16
+
+`main` is at 1.4.0, so this entry takes the next minor above it. 1.1.0, 1.2.0
+and 1.3.0 are unused: 1.4.0 landed first and kept its number, and
+`/oxagen:review-diff` and the status line are still in review. Renumber this
+entry and `version` in both manifests together if either lands before this one;
+`scripts/check-manifests.sh` fails if one manifest moves without the other.
+
+### Added
+- `/oxagen:watch-run` watches one cloud sandbox run in the background. The new `scripts/watch-run` reads the run every 30 seconds with the `oxagen` CLI. Claude Code wakes the session when the run ends, pauses, asks a question, waits for a tool-call approval or waits on its model accounts. The watch stops after 4 hours. The session makes no model calls while it waits.
+  - Each cycle costs one `oxagen sandbox show` and, every other cycle, two `oxagen mcp call` reads. A four-hour watch runs about 460 cycles — the real cycle is a little over the 30-second interval, because the watchdog's one-second sleep granularity composes with it — so about 460 `sandbox show` starts plus about 460 `mcp call` starts: roughly 920 CLI starts and 920 API reads per watch.
+  - Every read is bounded, so a wedged socket cannot hold the watch past its deadline, and a failed read says what it said rather than `Last error: none`.
+  - A usage-limit wait that clears before the deadline keeps the watch going rather than waking you to say nothing is needed.
+
+### Changed
+- `/oxagen:sandbox-run` and `/oxagen:handoff` offer `/oxagen:watch-run` after a launch.
+- `plugin.json` lists `mcp.oxagen.sh`, which the watch script reaches through `oxagen mcp call`.
 ## [1.4.0] — 2026-12-16
 
 1.1.0, 1.2.0 and 1.3.0 are `/oxagen:review-diff`, the status line and

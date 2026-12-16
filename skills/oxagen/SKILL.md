@@ -77,6 +77,7 @@ These slash commands come with the Oxagen plugin for Claude Code. Codex and Curs
 | `/oxagen:wrap-up` | Report checklist items, keep lessons, file leftovers and reflect before the session ends |
 | `/oxagen:sandbox-template` | Build and test a cloud environment for this repository |
 | `/oxagen:sandbox-run` | Start an agent on this repository in a cloud sandbox |
+| `/oxagen:watch-run` | Hear when a sandbox run needs you or ends, without watching it yourself |
 | `/oxagen:run` | Read the report of a run |
 | `/oxagen:spend` | See what the workspace's agents spent |
 

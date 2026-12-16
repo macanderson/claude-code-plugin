@@ -1,0 +1,551 @@
+#!/usr/bin/env bash
+# Watch one Oxagen sandbox run for /oxagen:watch-run.
+#
+# Claude Code starts this as a background command and wakes the session when
+# it exits, so the session makes no model calls while the run works. Every 30
+# seconds it reads the run with `oxagen sandbox show <run> --json`. Once the
+# run has a run ID (tse_...), it also reads the run's open questions and
+# pending tool-call approvals with `oxagen mcp call`. `sandbox show` names a
+# question only after the run pauses on it, and it never names an approval.
+#
+# It prints one line and exits as soon as one of these holds:
+#
+#   ended      the run stopped or failed
+#   paused     the run paused, and waitingOn says why
+#   question   the run asked a question
+#   approval   a tool call in the run waits for a person's approval
+#   accounts   the run waits on its model accounts' usage limits, or on repair
+#   changed    the run is in a state this script does not know
+#   timeout    the deadline passed, 4 hours after the start by default
+#   error      the run could not be read: a refusal, or 5 failed reads in a row
+#
+# Every network read is bounded by the same watchdog in this script, because the
+# CLI's own --timeout-ms is a promise this watch cannot depend on. A read that
+# does not answer counts as a failed read, so a wedged socket can never hold the
+# loop past the deadline. A read starting near the deadline is bounded by the
+# time left rather than the full read bound, so the last read of a watch cannot
+# outlive it either.
+#
+# The line is key=value pairs, for the agent that started the watch:
+#
+#   oxagen-watch outcome=question sandbox=sbx_... run=tse_... state=running ...
+#
+# `until=` carries the deadline in Unix seconds, so the agent can start the
+# watch again with the same one after Claude Code stops it. A `-` is a field the
+# watch never read, so `questions=-` means the lists were never asked for — a
+# watch given a sandbox ID shows that until the run has a run ID, and a run that
+# stays paused shows it throughout. `questions=unread`
+# or `approvals=unread` means those lists were asked for and could not be read while the state
+# read kept working, which still catches every terminal outcome.
+#
+# Usage:
+#   watch-run <sbx_...|tse_...> [--workspace-slug <slug>] [--until <unix seconds>]
+#
+# The workspace defaults to OXAGEN_WORKSPACE. --until lets the agent start the
+# watch again with the same deadline after Claude Code stopped it.
+#
+# Needs the oxagen CLI and Node.js, which the CLI needs too. Keep it bash 3.2
+# compatible (macOS /bin/bash). It only reads: it never resumes, steers,
+# answers, approves or stops anything.
+
+set -u
+
+INTERVAL=30
+DEFAULT_HOURS=4
+# A failed state read blinds the watch, so five in a row end it. A failed list
+# read only hides questions and approvals while every terminal outcome still
+# arrives through the state read, so ending a four-hour watch for it would cost
+# a re-watch for nothing: that budget is larger and the line says what was
+# missed.
+MAX_READ_FAILURES=5
+MAX_CHECK_FAILURES=40
+# The state read's own bound, in seconds. `sandbox show` takes no --timeout-ms,
+# so run_bounded() below enforces it. stock macOS ships no timeout(1).
+READ_TIMEOUT=30
+# An approval pending now is still pending 30 seconds from now, so the two list
+# reads run every other cycle. That is two CLI starts a minute rather than four.
+# The gate below is `cycle % MCP_EVERY -eq 0` with `cycle` counted before the
+# test, so 1 means every cycle. It was `-eq 1`, under which MCP_EVERY=1 — the
+# natural "check every cycle" value — made the condition never true and turned
+# the question and approval checks off without a word.
+MCP_EVERY=2
+
+run=""
+workspace="${OXAGEN_WORKSPACE:-}"
+until_at=""
+start_at=$(date +%s)
+
+sandbox_id="-"
+run_id="-"
+state="-"
+waiting_on="-"
+account_wait="-"
+accounts_free_at="-"
+accounts_free_secs="-"
+end_reason="-"
+resuming="no"
+questions="-"
+approvals="-"
+message=""
+
+# One line for the agent, then exit. Exit 1 for error, 0 for the rest.
+finish() {
+    local outcome="$1" now watched
+    now=$(date +%s)
+    watched=$(((now - start_at) / 60))
+    printf 'oxagen-watch outcome=%s sandbox=%s run=%s state=%s waitingOn=%s accountWait=%s accountsFreeAt=%s endReason=%s questions=%s approvals=%s watchedMinutes=%s until=%s' \
+        "$outcome" "$sandbox_id" "$run_id" "$state" "$waiting_on" "$account_wait" \
+        "$accounts_free_at" "$end_reason" "$questions" "$approvals" "$watched" "${until_at:--}"
+    if [ -n "$message" ]; then
+        printf ' message="%s"' "$message"
+    fi
+    printf '\n'
+    [ "$outcome" = "error" ] && exit 1
+    exit 0
+}
+
+refuse() {
+    message="$1"
+    finish error
+}
+
+# Reads JSON on stdin. Mode `run` prints the fields of `sandbox show --json`.
+# Mode `count` prints how many items of an `mcp call` list are still waiting.
+# Mode `error` prints the code and message of the CLI's JSON error line. Mode
+# `text` prints the last non-empty line of whatever it was given, for a failure
+# that is not that line. Values are cleaned to safe characters before the shell
+# sees them.
+NODE_PARSE='
+const mode = process.argv[1];
+// Whatever the CLI printed is echoed into the line the session reads, and that
+// line lands in a transcript. The CLI is not meant to print a credential, so
+// this is a backstop rather than a fix for a known leak: a signed URL with a
+// query token, an Authorization header quoted back in an error, or a long
+// opaque run of base64 or hex all go before the text leaves this script.
+const redact = (s) =>
+  String(s)
+    .replace(/\b(token|key|secret|password|authorization|bearer|api[_-]?key)\b\s*[=:]\s*\S+/gi, "$1=[redacted]")
+    .replace(/\b[A-Za-z0-9_-]{40,}\b/g, "[redacted]")
+    .replace(/\b[0-9a-f]{32,}\b/gi, "[redacted]");
+let text = "";
+process.stdin.on("data", (d) => (text += d)).on("end", () => {
+  const clean = (v) =>
+    v === null || v === undefined || v === ""
+      ? "-"
+      : String(v).replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 80);
+  // `text` takes whatever it was given, JSON or not: it is the mode for a
+  // failure the JSON parse would reject, so it answers before that parse.
+  if (mode === "text") {
+    const line =
+      text.split("\n").map((l) => l.trim()).filter((l) => l.length > 0).pop() || "";
+    process.stdout.write(
+      redact(line)
+        .replace(/"/g, String.fromCharCode(39))
+        .replace(/[\\\r\n\t]/g, " ")
+        .slice(0, 300) + "\n",
+    );
+    return;
+  }
+  let json;
+  try {
+    json = JSON.parse(text.trim().split("\n").pop());
+  } catch {
+    try { json = JSON.parse(text); } catch { process.exit(3); }
+  }
+  if (mode === "run") {
+    const r = json && json.run;
+    if (!r || typeof r.state !== "string") process.exit(3);
+    const w = r.accountWait || null;
+    // nextEligibleAt goes out twice: as it came, for the report, and as Unix
+    // seconds, so the loop can compare it with the deadline without parsing a
+    // timestamp in bash. The contract declares it string | null
+    // (docs/capabilities/schemas/get_sandbox_run.json, run.accountWait), so
+    // Date.parse is the whole job; a number would read as NaN, and NaN means
+    // "unreadable", which the loop treats as a reason to wake. Guessing a unit
+    // for a number the contract forbids would be worse than waking.
+    const at = w && typeof w.nextEligibleAt === "string" ? Date.parse(w.nextEligibleAt) : NaN;
+    const fields = [
+      r.sandboxId, r.runId, r.state, r.waitingOn,
+      w && w.state, w && w.nextEligibleAt,
+      Number.isFinite(at) ? String(Math.floor(at / 1000)) : null,
+      r.endReason,
+      r.resuming === true ? "yes" : "no",
+    ];
+    process.stdout.write(fields.map(clean).join(" ") + "\n");
+  } else if (mode === "count") {
+    if (!json || json.isError === true) process.exit(3);
+    let body = json.structuredContent;
+    if (!body && Array.isArray(json.content) && json.content[0]) {
+      try { body = JSON.parse(json.content[0].text); } catch { process.exit(3); }
+    }
+    if (!body || !Array.isArray(body.items)) process.exit(3);
+    // Both lists are scoped by the server, so every item they answer with is
+    // one that still waits on somebody, and there is nothing here to filter.
+    // Verified against oxageninc/product:
+    //   docs/capabilities/schemas/list_approvals.json — it lists PENDING
+    //     tool-call approvals and nothing else. An item carries id, runId,
+    //     tool, requester, createdAt, expiresAt, mandateId, autoEligibility,
+    //     chain, target and hookCall — no status, state, decision or
+    //     resolution field exists on it.
+    //   docs/capabilities/schemas/list_interjections.json — input `open`
+    //     (boolean, default true), which the caller below passes; an item
+    //     carries answeredAt and answer, and likewise no status field.
+    // A client-side status allowlist over that is dead on the fields it names
+    // and, where any of them ever appears under a spelling not on the list,
+    // subtracts a real item and leaves the session asleep — which is the
+    // failure this command exists to prevent. It is gone.
+    process.stdout.write(String(body.items.length) + "\n");
+  } else if (mode === "error") {
+    const code = json && (json.code || (json.error && json.error.code));
+    const said = json && (json.message || (json.error && json.error.message));
+    // Redacted like the `text` mode above, and for the same reason: this
+    // message is copied into the line the session reads, and that line lands in
+    // a transcript. A CLI that quotes a signed URL or an Authorization header
+    // back inside its JSON error used to go through here untouched.
+    const words = redact(String(said || ""))
+      .replace(/"/g, String.fromCharCode(39))
+      .replace(/[\\\r\n\t]/g, " ")
+      .slice(0, 300);
+    process.stdout.write(clean(code) + " " + words + "\n");
+  } else {
+    process.exit(2);
+  }
+});
+'
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --workspace-slug)
+            [ $# -ge 2 ] || refuse "--workspace-slug needs a value."
+            workspace="$2"
+            shift 2
+            ;;
+        --until)
+            [ $# -ge 2 ] || refuse "--until needs a value."
+            until_at="$2"
+            shift 2
+            ;;
+        -*)
+            refuse "Unknown option $1. Usage: watch-run <run> [--workspace-slug <slug>] [--until <unix seconds>]"
+            ;;
+        *)
+            [ -z "$run" ] || refuse "Name one run."
+            run="$1"
+            shift
+            ;;
+    esac
+done
+
+[[ "$run" =~ ^(sbx|tse)_[A-Za-z0-9]{1,64}$ ]] ||
+    refuse "Name the run by its sandbox ID (sbx_...) or its run ID (tse_...)."
+[ -n "$workspace" ] ||
+    refuse "Name the run's workspace with --workspace-slug or OXAGEN_WORKSPACE."
+[[ "$workspace" =~ ^[a-z0-9][a-z0-9-]*$ ]] ||
+    refuse "The workspace slug takes lowercase letters, digits and hyphens."
+if [ -z "$until_at" ]; then
+    until_at=$((start_at + DEFAULT_HOURS * 3600))
+fi
+[[ "$until_at" =~ ^[0-9]+$ ]] || refuse "--until takes a time in Unix seconds."
+# The header and the report both promise four hours, and a caller-supplied
+# deadline was not held to it.
+if [ "$until_at" -gt "$((start_at + DEFAULT_HOURS * 3600))" ]; then
+    refuse "--until is more than $DEFAULT_HOURS hours out. Watch for at most that long, then start another watch."
+fi
+command -v oxagen >/dev/null 2>&1 ||
+    refuse "The oxagen CLI is not on PATH. Run /oxagen:setup."
+command -v node >/dev/null 2>&1 ||
+    refuse "Node.js is not on PATH. The oxagen CLI needs it too."
+
+case "$run" in
+    sbx_*) sandbox_id="$run" ;;
+    tse_*) run_id="$run" ;;
+esac
+
+err_file=$(mktemp "${TMPDIR:-/tmp}/oxagen-watch.XXXXXX") || refuse "Could not make a temporary file."
+out_file=$(mktemp "${TMPDIR:-/tmp}/oxagen-watch.XXXXXX") || refuse "Could not make a temporary file."
+# A bash trap handler runs and then execution RESUMES, so a handler that only
+# removes the files made the watch unkillable by SIGTERM: it kept polling until
+# SIGKILL, as an orphan spawning two `oxagen` processes a minute for the rest of
+# its four hours, and the loop's next `: >"$out_file"` recreated both files at
+# the umask — 0644, holding the `sandbox show` body, at a path already visible
+# to anything that can list the temp folder, with a symlink window in the gap.
+# Each signal handler now exits. EXIT alone still leaks both files when Claude
+# Code kills the background command at its time limit, which is the ordinary end
+# of a long watch, so EXIT keeps a handler of its own.
+child_pid=""
+sleep_pid=""
+cleanup() {
+    # A SIGKILLed parent orphans run_bounded's child, so take it down first.
+    [ -n "$child_pid" ] && kill -TERM "$child_pid" 2>/dev/null
+    [ -n "$sleep_pid" ] && kill -TERM "$sleep_pid" 2>/dev/null
+    rm -f "$err_file" "$out_file"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 130' INT
+
+# Runs a command with a wall-clock bound and returns 124 when it passes.
+# `oxagen sandbox show` takes no --timeout-ms, and stock macOS ships no
+# timeout(1), so the bound is a watchdog here. Keeps bash 3.2 compatibility:
+# no `wait -n`, no arrays. stdout goes to $out_file, stderr to $err_file.
+run_bounded() {
+    local limit="$1" pid waited status
+    shift
+    : >"$out_file"
+    : >"$err_file"
+    "$@" >"$out_file" 2>"$err_file" &
+    pid=$!
+    child_pid="$pid"
+    waited=0
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$waited" -ge "$limit" ]; then
+            kill -TERM "$pid" 2>/dev/null
+            sleep 2
+            kill -KILL "$pid" 2>/dev/null
+            wait "$pid" 2>/dev/null
+            # The child is reaped, so its PID is free for the OS to hand to
+            # somebody else. Leaving it in `child_pid` pointed cleanup's SIGTERM
+            # at whatever held it next if the watch was stopped during the sleep
+            # that follows a timed-out read.
+            child_pid=""
+            return 124
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    wait "$pid"
+    status=$?
+    child_pid=""
+    return $status
+}
+
+# Seconds the next read may take: READ_TIMEOUT, or whatever is left until the
+# deadline when that is less. The loop only ever checked `until_at` before
+# starting a read, so a read that began just inside the deadline and stalled ran
+# its full bound past it and the watch reported a later outcome instead of
+# `timeout`. Sets `bound` in this shell rather than printing it, because a
+# `$(set_bound)` capture would put the read it bounds in a subshell — the defect
+# count_items below explains. The floor of 1 keeps a bound of 0 from making
+# run_bounded kill a read it never gave a chance to answer; the loop's own check
+# at the top of the next cycle is what then reports `timeout`.
+bound=$READ_TIMEOUT
+set_bound() {
+    bound=$((until_at - $(date +%s)))
+    if [ "$bound" -gt "$READ_TIMEOUT" ]; then
+        bound=$READ_TIMEOUT
+    elif [ "$bound" -lt 1 ]; then
+        bound=1
+    fi
+    return 0
+}
+
+# The last thing the failing read said, however it failed, so the person never
+# reads "Last error: none". Takes the CLI's JSON error line when there is one,
+# then stderr, then the answer whose shape the parser rejected.
+last_words() {
+    local said=""
+    if [ -s "$err_file" ]; then
+        said=$(node -e "$NODE_PARSE" text <"$err_file" 2>/dev/null)
+    fi
+    if [ -z "$said" ] && [ -s "$out_file" ]; then
+        said=$(node -e "$NODE_PARSE" text <"$out_file" 2>/dev/null)
+    fi
+    printf '%s' "$said"
+}
+
+# How many items one MCP list tool answers for the run, in `item_count`.
+# Returns non-zero when the list could not be read.
+#
+# It sets a variable rather than printing one, because the caller captured it as
+# `$(count_items ...)` and that ran the read inside a subshell: the read's
+# `child_pid` never reached the parent's cleanup, and bash holds a trap until the
+# command substitution it is running returns. Stopping the watch mid-read waited
+# out the whole read, and a SIGKILL that gave up first orphaned both the CLI and
+# its watchdog. The read now runs in this shell, where the TERM trap reaches it.
+item_count=""
+count_items() {
+    # --timeout-ms alone is the CLI's own promise, and the watch cannot depend
+    # on it: a stalled stdio handshake, a DNS wedge or an older CLI that parses
+    # the flag without honouring it held the loop for as long as the hang, so it
+    # never reached its deadline check and the session was never woken. The same
+    # watchdog that bounds `sandbox show` bounds these reads, never past the
+    # deadline. It also gives the read its own stdout file, so a failure no
+    # longer reports the successful state read as "the last error".
+    item_count=""
+    set_bound
+    run_bounded "$bound" oxagen mcp call "$1" --timeout-ms 30000 --input "$2" || return 1
+    # The parse reads a file this script already holds and exits, so it is the
+    # one short substitution left in the read path.
+    item_count=$(node -e "$NODE_PARSE" count <"$out_file") || return 1
+    [ -n "$item_count" ] || return 1
+    return 0
+}
+
+read_failures=0
+check_failures=0
+cycle=0
+
+while :; do
+    now=$(date +%s)
+    if [ "$now" -ge "$until_at" ]; then
+        finish timeout
+    fi
+
+    read_status=0
+    set_bound
+    run_bounded "$bound" oxagen sandbox show "$run" --json --workspace-slug "$workspace" ||
+        read_status=$?
+
+    if [ "$read_status" -eq 0 ] &&
+        fields=$(node -e "$NODE_PARSE" run <"$out_file"); then
+        read_failures=0
+        read -r sandbox_id run_id state waiting_on account_wait accounts_free_at \
+            accounts_free_secs end_reason resuming <<<"$fields"
+
+        case "$state" in
+            stopped | failed)
+                finish ended
+                ;;
+            paused)
+                # A paused run that a person or Oxagen already asked to run
+                # again is on its way back, so keep watching it.
+                if [ "$resuming" != "yes" ]; then
+                    case "$waiting_on" in
+                        question) finish question ;;
+                        account_limit) finish accounts ;;
+                        *) finish paused ;;
+                    esac
+                fi
+                ;;
+            queued | creating | running) ;;
+            *)
+                # The two lists above are the whole enum, not a guess:
+                # docs/capabilities/schemas/get_sandbox_run.json declares
+                # run.state as exactly
+                # ["queued","creating","running","paused","stopped","failed"],
+                # and `oxagen sandbox list --state` offers the same six. So this
+                # arm is reachable only if the contract grows a state, and then
+                # waking the person is the right answer. (run.shared.state is a
+                # different enum — active|idle|starting|paused|ended — for a
+                # shared checkout, and is not what this reads.)
+                finish changed
+                ;;
+        esac
+
+        case "$account_wait" in
+            repair | exhausted) finish accounts ;;
+            waiting)
+                # A wait that clears before the deadline resolves by itself and
+                # the sandbox keeps running, so waking the person costs a model
+                # turn to tell them nothing is needed and asks them to re-watch.
+                # Wake only when the run is paused on it, when the wait outlasts
+                # the deadline, or when its end could not be read. A paused run
+                # that is already resuming is on its way back, exactly as the
+                # `paused` arm above reads it, so it is not a wake either.
+                if [ "$resuming" != "yes" ] &&
+                    { [ "$state" = "paused" ] ||
+                        [ "$accounts_free_secs" = "-" ] ||
+                        [ "$accounts_free_secs" -ge "$until_at" ]; }; then
+                    finish accounts
+                fi
+                ;;
+        esac
+
+        cycle=$((cycle + 1))
+        if [ "$run_id" != "-" ] && [ "$state" != "paused" ] &&
+            [ $((cycle % MCP_EVERY)) -eq 0 ]; then
+            # The state read can itself have carried the watch to its deadline,
+            # so ask again before spending two more reads on it.
+            now=$(date +%s)
+            if [ "$now" -ge "$until_at" ]; then
+                finish timeout
+            fi
+            # Each list is read and judged on its own. Requiring both to
+            # succeed threw away a question the watch had already confirmed
+            # whenever the unrelated approval read failed: both counts were
+            # overwritten with `unread`, the session stayed asleep with a person
+            # waiting, and enough approval failures in a row ended the watch
+            # with `error` instead of showing the question.
+            if count_items list_interjections "{\"runId\":\"$run_id\",\"open\":true,\"limit\":100}"; then
+                questions="$item_count"
+            else
+                questions="unread"
+            fi
+            # Between the reads as well as before them: the questions read can
+            # have used the last of the watch, and a read bounded at one second
+            # still costs the watchdog's kill grace on top.
+            now=$(date +%s)
+            if [ "$now" -ge "$until_at" ]; then
+                finish timeout
+            fi
+            if count_items list_approvals "{\"runId\":\"$run_id\",\"limit\":100}"; then
+                approvals="$item_count"
+            else
+                approvals="unread"
+            fi
+            # A confirmed question or approval wakes now, whatever the other
+            # read did. The report carries `unread` for the one that failed, so
+            # the agent still says a list could not be seen.
+            [ "$questions" != "unread" ] && [ "$questions" -gt 0 ] && finish question
+            [ "$approvals" != "unread" ] && [ "$approvals" -gt 0 ] && finish approval
+            if [ "$questions" != "unread" ] && [ "$approvals" != "unread" ]; then
+                check_failures=0
+            else
+                # At least one list is unread. The state read still catches
+                # every terminal outcome, so that only means a list was not
+                # seen. The count that DID come back stays in the report: it is
+                # a fact the watch established, and overwriting it told the
+                # person nothing was known when half of it was.
+                check_failures=$((check_failures + 1))
+                if [ "$check_failures" -ge "$MAX_CHECK_FAILURES" ]; then
+                    message="Could not read the run's questions or its approvals $MAX_CHECK_FAILURES times in a row with oxagen mcp call. questions=$questions approvals=$approvals. $(last_words)"
+                    finish error
+                fi
+            fi
+        fi
+    else
+        read_failures=$((read_failures + 1))
+        code="-"
+        words=""
+        if said=$(node -e "$NODE_PARSE" error <"$err_file" 2>/dev/null); then
+            code=${said%% *}
+            words=${said#* }
+        fi
+        # The CLI marks a failure it could not name as "api". Any other code
+        # is a refusal, such as an unknown run or a key for another
+        # workspace, and asking again gets the same answer.
+        if [ "$code" != "-" ] && [ "$code" != "api" ]; then
+            message="oxagen sandbox show refused ($code): $words"
+            finish error
+        fi
+        # Everything else lands here: an older CLI with no `show` subcommand
+        # and a plain-text usage error, a crash, the read passing its bound, or
+        # a read that worked whose JSON shape the parser rejected, where stderr
+        # is empty and the answer itself is the only evidence. Each one used to
+        # reach the person as "Last error: none".
+        if [ "$read_status" -eq 124 ]; then
+            words="the read did not answer within ${READ_TIMEOUT}s"
+        fi
+        [ -n "$words" ] || words=$(last_words)
+        if [ "$read_failures" -ge "$MAX_READ_FAILURES" ]; then
+            message="oxagen sandbox show failed, or gave an answer this script could not read, $MAX_READ_FAILURES times in a row. Last error: ${words:-none, and it said nothing}"
+            finish error
+        fi
+    fi
+
+    now=$(date +%s)
+    wait_for=$((until_at - now))
+    [ "$wait_for" -gt "$INTERVAL" ] && wait_for=$INTERVAL
+    if [ "$wait_for" -gt 0 ]; then
+        # The sleep runs in the background and the script waits on it, because
+        # bash defers a trap until the current FOREGROUND command returns while
+        # `wait` is interruptible. A plain `sleep 30` here is what made the
+        # watch look unkillable: SIGTERM sat in the queue for up to a full
+        # interval, and anything that gave up before then escalated to SIGKILL
+        # and orphaned the CLI child.
+        sleep "$wait_for" &
+        sleep_pid=$!
+        wait "$sleep_pid" 2>/dev/null
+        sleep_pid=""
+    fi
+done

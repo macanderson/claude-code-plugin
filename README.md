@@ -45,7 +45,7 @@ Enrollment, not this plugin, connects Claude Code to Oxagen. `oxagen agent enrol
 - **Enrollment wraps every harness the same way.** Claude Code, Codex, Cursor and Stella all get the same server and hooks, and `oxagen agent status` checks them.
 - **A second copy would duplicate everything.** If the plugin shipped the server too, you would get two `oxagen` servers with the same tools under different names, and the agent could call the one that serves no steering.
 
-So the plugin ships no MCP server and no recording hooks. It ships skills that teach Claude how Oxagen works, commands that drive the tools enrollment provides, and one SessionStart check. On a machine that is not enrolled yet, that check tells Claude to suggest `/oxagen:setup`. On an enrolled machine it prints nothing.
+So the plugin ships no MCP server and no recording hooks. It ships skills that teach Claude how Oxagen works, commands that drive the tools enrollment provides, one SessionStart check, and one script that `/oxagen:watch-run` runs in the background. On a machine that is not enrolled yet, that check tells Claude to suggest `/oxagen:setup`. On an enrolled machine it prints nothing.
 
 ## Commands
 
@@ -91,6 +91,7 @@ So the plugin ships no MCP server and no recording hooks. It ships skills that t
 | `/oxagen:sandbox-template [starter] [services]` | Reads this repository, previews a template, opens its steering PR, creates the cloud environment, and builds and tests it |
 | `/oxagen:sandbox-run [prompt]` | Starts an agent on this repository in a cloud sandbox, with a prompt or a terminal |
 | `/oxagen:handoff` | Writes a handoff prompt from this session and starts a cloud sandbox run that finishes the work |
+| `/oxagen:watch-run [run id]` | Watches a sandbox run in the background and tells you when it needs you or ends, with no model calls while it waits |
 
 ### Runs and spend
 
@@ -128,6 +129,8 @@ hooks/
 .codex-plugin/
   plugin.json         the Codex manifest
 scripts/
+  watch-run              reads a sandbox run every 30 seconds for /oxagen:watch-run
+                         needs bash, as Claude Code's own Bash tool does
   sync-cursor-plugin.sh  copies the skills and the hook into cursor-plugin
   check-manifests.sh     checks the three manifests still agree
 ```
