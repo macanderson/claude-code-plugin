@@ -39,7 +39,7 @@ The plugin adds a line such as `oxagen acme/payments · 3 waiting` after your ow
 - **The line stays hidden when there is nothing to show.** That happens when the CLI is missing, you are signed out, this machine is not enrolled in the workspace, or you turned the line off. A change such as signing out can take up to two minutes to reach the line, and `/oxagen:statusline` names the reason at once.
 - **The plugin writes nothing to your settings.** It draws the line through its mod, plugin code that runs inside Claude Code, so your `statusLine` setting stays as it is. This needs Claude Code 2.1.287 or later, in a terminal.
 
-Run `/oxagen:statusline` to see the line, or why it is hidden. It asks Oxagen right away, so it can take up to 30 seconds. `/oxagen:statusline off` hides the line, and `/oxagen:statusline on` shows it again.
+Run `/oxagen:statusline` to see the line, or why it is hidden. It asks Oxagen right away, so it waits for an answer; `CHECK_WAIT_MS` and `REFRESH_DEADLINE_MS` in `scripts/statusline.mjs` bound that wait. `/oxagen:statusline off` hides the line, and `/oxagen:statusline on` shows it again.
 
 ## Commands
 
@@ -122,6 +122,7 @@ hooks/
   run-hook.cmd        runs the hook with bash on macOS, Linux and Windows
 scripts/
   statusline.mjs      prints the status line text from its cache and refreshes the cache
+  statusline.test.mjs tests for it: `node --test scripts/statusline.test.mjs`
 ```
 
 ## Upgrading from 0.x

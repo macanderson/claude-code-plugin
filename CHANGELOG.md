@@ -9,12 +9,14 @@ the parent platform release.
 
 ## [1.2.0] — 2026-12-15
 
-This entry's version assumes 1.1.0 lands before it. Renumber it at merge time
-if it lands first, so the file keeps no hole.
+1.1.0 is `/oxagen:review-diff`, in review beside this change. Whichever merges
+second takes the higher number: renumber this entry and `version` in
+`.claude-plugin/plugin.json` together at merge time, so the file keeps no hole.
 
 ### Added
 - A status line that names the active workspace and counts what waits on you there, such as `oxagen acme/payments · 3 waiting`. The plugin's mod adds it after your own status line in Claude Code 2.1.287 or later, so the plugin writes nothing to `~/.claude/settings.json`. The line comes from a cache file, and a background process refreshes that cache once it is stale. The line stays hidden when the CLI is missing, you are signed out, or the machine is not enrolled. A change such as signing out can take up to two minutes to reach the line; `/oxagen:statusline` catches it at once.
 - `/oxagen:statusline`, which asks Oxagen right away and shows the line or why it is hidden. It also turns the line on or off.
+- Tests for the status line script (`scripts/statusline.test.mjs`), run with `node --test scripts/statusline.test.mjs`.
 
 ## [1.0.0] — 2026-12-14
 

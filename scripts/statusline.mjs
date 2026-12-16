@@ -28,11 +28,17 @@
 //   node statusline.mjs --on        show the line
 //   node statusline.mjs --off       hide the line
 //
-// --data-dir <path> names the folder that keeps the on or off choice. It
-// defaults to CLAUDE_PLUGIN_DATA, the plugin's data folder in Claude Code.
+// --data-dir <path> names the folder that keeps the on or off choice. Without
+// it the choice sits beside the cache, in the folder this script resolves on
+// every platform by itself. No environment variable moves it: the mod and
+// /oxagen:statusline run with different environments, and a variable only one
+// of them saw is what made them read different files.
 //
-// Keep it to Node built-ins, the same on macOS, Linux and Windows. The oxagen
-// CLI needs Node.js 22.15 or later, so node is on every machine that has it.
+// Keep it to Node built-ins, the same on macOS, Linux and Windows. The script
+// needs `node` on PATH. The oxagen CLI asks for Node.js 22.15 or later, so a
+// machine that installed the CLI through npm has one — a machine that took a
+// standalone build may not, which is why the mod treats a missing `node` as
+// "add nothing" rather than as an error.
 
 import {
   accessSync,
@@ -75,15 +81,40 @@ const CHECK_WAIT_MS = 20_000;
 /** The most output read from one oxagen command. */
 const MAX_OUTPUT_CHARS = 16 * 1024 * 1024;
 
-const WORKSPACE = /^[\w.-]+\/[\w.-]+$/;
+/**
+ * The `org/slug` pair `oxagen workspace current --json` answers with. Each half
+ * is bounded: the shape is the only thing standing between a damaged or
+ * renamed field and a status line the length of whatever landed in it.
+ */
+const WORKSPACE = /^[\w.-]{1,64}\/[\w.-]{1,64}$/;
+/** The most characters of cached text that may reach the status line. */
+const MAX_LINE_CHARS = 200;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/g;
 const IS_WINDOWS = process.platform === "win32";
+/**
+ * The cache, the lock and the choice are this person's. They hold the
+ * organization and workspace slug, the count of what waits on them and their
+ * on-or-off choice — no credential, but not another local account's business
+ * either. Windows ignores the mode and takes its ACL from the parent folder.
+ */
+const DIR_MODE = 0o700;
+const FILE_MODE = 0o600;
 
 const SCRIPT = fileURLToPath(import.meta.url);
 const CACHE_DIR = cacheDir();
 const CACHE_NAME = cacheName();
 const CACHE_FILE = join(CACHE_DIR, `${CACHE_NAME}.json`);
 const LOCK_FILE = join(CACHE_DIR, `${CACHE_NAME}.lock`);
+/**
+ * The choice file's name. It is NOT `${CACHE_NAME}.json`: on the default
+ * install `cacheName()` answers "statusline" and the choice answered
+ * `statusline.json` in the same folder, so the two were one file. The first
+ * background refresh then wrote the cache over the choice, `isOn()` read
+ * `enabled` off a cache object and saw `undefined`, and the line went off for
+ * good within a minute of install — with `/oxagen:statusline on` writing the
+ * choice and the refresh it starts overwriting it again.
+ */
+const CHOICE_NAME = "statusline-choice.json";
 
 /** The token this process writes into a lock it holds, so it removes only its own. */
 let lockToken = Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
@@ -135,8 +166,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function writeWhole(file, body) {
   const temp = `${file}.${lockToken}.tmp`;
   try {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(temp, body);
+    mkdirSync(dirname(file), { recursive: true, mode: DIR_MODE });
+    writeFileSync(temp, body, { mode: FILE_MODE });
   } catch {
     return false;
   }
@@ -167,8 +198,19 @@ function choiceFile(dataDir) {
   // `CLAUDE_PLUGIN_DATA` was unset, the mod read a missing folder as off and
   // hid the line for good with no reason code, while `/oxagen:statusline off`
   // exited 2 and could not be used to turn it back on. `--data-dir` stays as
-  // an override, for a person who keeps the choice somewhere of their own.
-  return join(dataDir || CACHE_DIR, "statusline.json");
+  // an override, for a person who keeps the choice somewhere of their own —
+  // and it is the ONLY override, because an environment variable one process
+  // sees and another does not is what made the two readers disagree.
+  return join(dataDir || CACHE_DIR, CHOICE_NAME);
+}
+
+// The choice must never be the cache or the lock. `cacheName()` can grow
+// branches, and the collision above was silent: a crash at load is the cheap
+// way to keep this class of bug from shipping again.
+if (choiceFile() === CACHE_FILE || choiceFile() === LOCK_FILE) {
+  throw new Error(
+    `statusline.mjs: the choice file ${choiceFile()} collides with the cache or the lock.`,
+  );
 }
 
 /**
@@ -223,7 +265,10 @@ function isFresh(cache, now) {
  */
 function shownLine(cache, now) {
   if (typeof cache?.text !== "string" || !isWithin(cache.okAt, SHOW_FOR_MS, now)) return "";
-  return cache.text.replace(CONTROL_CHARACTERS, "");
+  // The cap is here rather than at the write, because this is the one place a
+  // cache written by anything else — an older version, another process in a
+  // shared home, a field rename that lands prose in `workspace` — is made safe.
+  return cache.text.replace(CONTROL_CHARACTERS, "").slice(0, MAX_LINE_CHARS);
 }
 
 // The lock.
@@ -271,7 +316,7 @@ function isLive(lock) {
 function createLock(pid) {
   let fd;
   try {
-    fd = openSync(LOCK_FILE, "wx");
+    fd = openSync(LOCK_FILE, "wx", FILE_MODE);
   } catch (error) {
     if (error?.code === "EEXIST") return false;
     throw error;
@@ -321,17 +366,33 @@ function removeDeadLock(seen) {
     isSame = readFileSync(moved, "utf8") === seen.raw && statSync(moved).mtimeMs === seen.mtimeMs;
   } catch {}
   if (!isSame) {
-    // Another process made a new lock while this one was moved aside, so put
-    // the moved file back. A link fails if a lock exists again, so it never
-    // replaces one. On a filesystem with no hard links the link throws and the
-    // moved file is left in place rather than deleted, because deleting it
-    // would drop a lock this process does not own.
+    // Another process made a new lock while this one was moved aside, and the
+    // rename above has ALREADY taken it off its path — so the lock is dropped
+    // until something puts it back, and leaving the `.dead` file alone puts
+    // nothing back. A link is tried first and is the exact restore: it fails
+    // with EEXIST if a lock exists again, so it never replaces one. Where the
+    // filesystem has no hard links — a cross-device cache dir, a restrictive
+    // container mount — the content is written back instead, under "wx" so a
+    // lock that reappeared in the meantime still wins.
     let isRelinked = false;
     try {
       linkSync(moved, LOCK_FILE);
       isRelinked = true;
     } catch (error) {
       isRelinked = error?.code === "EEXIST";
+    }
+    if (!isRelinked) {
+      try {
+        const fd = openSync(LOCK_FILE, "wx", FILE_MODE);
+        try {
+          writeSync(fd, seen.raw);
+        } finally {
+          closeSync(fd);
+        }
+        isRelinked = true;
+      } catch (error) {
+        isRelinked = error?.code === "EEXIST";
+      }
     }
     if (!isRelinked) return false;
   }
@@ -366,7 +427,7 @@ function sweepCache(now = Date.now()) {
 
 /** Takes the lock, or returns false when another refresh holds it. */
 function takeLock() {
-  mkdirSync(CACHE_DIR, { recursive: true });
+  mkdirSync(CACHE_DIR, { recursive: true, mode: DIR_MODE });
   for (let attempt = 1; attempt <= 2; attempt++) {
     if (createLock(process.pid)) return true;
     const lock = readLock();
@@ -415,6 +476,10 @@ let stuckPid;
  * the cache keeps a reason code, never the CLI's text.
  */
 async function runCli(args, env) {
+  // The lock token never reaches the CLI or anything it starts: it is this
+  // script's own handoff, and a child that carries it could drop a lock it
+  // does not hold.
+  const { OXAGEN_STATUSLINE_LOCK: _lock, ...childEnv } = env ?? {};
   const limit = Math.min(CLI_TIMEOUT_MS, deadlineAt - Date.now());
   if (limit <= 0) return { timedOut: true };
   const { spawn } = await loadChildProcess();
@@ -432,8 +497,8 @@ async function runCli(args, env) {
       // showing a number that was no longer true.
       const stdio = ["ignore", "pipe", "pipe"];
       child = IS_WINDOWS
-        ? spawn(["oxagen", ...args].join(" "), { env, shell: true, windowsHide: true, stdio })
-        : spawn("oxagen", args, { env, detached: true, stdio });
+        ? spawn(["oxagen", ...args].join(" "), { env: childEnv, shell: true, windowsHide: true, stdio })
+        : spawn("oxagen", args, { env: childEnv, detached: true, stdio });
     } catch {
       resolve({ ok: false });
       return;
@@ -562,6 +627,12 @@ async function fetchLine(previous) {
 
   if (!cliOnPath()) return hidden("no-cli");
 
+  // `oxagen workspace current --json` answers one unwrapped JSON line on stdout
+  // with a top-level `workspace` (`org/slug`) and `connected` (boolean).
+  // Verified against oxageninc/product:
+  //   apps/cli/src/commands/workspace.ts  workspaceCurrent() -> out.data({ workspace: `${org}/${workspace}`, source, connected, agents, takes_sends_from })
+  //   apps/cli/src/lib/output.ts          data(value) -> writer.write(JSON.stringify(value))  (no envelope)
+  //   apps/docs/content/docs/cli/command-tree.mdx  `oxagen workspace current [--json]`
   const current = await runCli(["workspace", "current", "--json"], process.env);
   if (current.missing) return hidden("no-cli");
   if (current.timedOut) return hidden("timeout");
@@ -575,7 +646,12 @@ async function fetchLine(previous) {
   if (current.json.connected !== true) return hidden("not-enrolled", workspace);
 
   // Name the workspace, so the count is for the workspace the line names even
-  // if the CLI's config changes between the two commands.
+  // if the CLI's config changes between the two commands. The two halves of
+  // `workspace` are exactly what these variables take: `workspaceCurrent()`
+  // builds the string from `getOrgId()`/`getWorkspaceId()`, which read
+  // OXAGEN_ORG_ID/OXAGEN_WORKSPACE_ID first and the config file otherwise
+  // (`pairSource()` in apps/cli/src/commands/workspace.ts). Despite the `_ID`
+  // names, slugs are what round-trips.
   const [org, slug] = workspace.split("/");
   const attention = await runCli(["attention", "--json", "--limit", "1"], {
     ...process.env,
@@ -585,6 +661,11 @@ async function fetchLine(previous) {
   if (attention.missing) return hidden("no-cli");
   if (attention.timedOut) return timedOut(workspace);
   if (attention.overflow) return hidden("too-much-output", workspace);
+  // `oxagen attention --json` prints the raw list_attention contract payload,
+  // whose output schema requires `total` (a non-negative integer) beside
+  // `items` and `nextCursor`. Verified against oxageninc/product:
+  //   docs/capabilities/schemas/list_attention.json  output.required = ["items","nextCursor","total"]
+  //   apps/docs/content/docs/cli/command-tree.mdx    `oxagen attention [--limit <n>] [--json]`, limit 1 to 100
   const total = attention.json?.total;
   if (!attention.ok || !Number.isInteger(total) || total < 0) return hidden("attention-failed", workspace);
 
@@ -644,10 +725,14 @@ async function refresh({ since, isHanded = false } = {}) {
 async function startRefresh() {
   const { spawn } = await loadChildProcess();
   try {
-    const child = spawn(process.execPath, [SCRIPT, "--refresh", "--lock", lockToken], {
+    // The token rides the environment, not argv: argv is world-readable in
+    // /proc/<pid>/cmdline on a default Linux, and the token is what stops
+    // another process dropping a lock it does not hold.
+    const child = spawn(process.execPath, [SCRIPT, "--refresh"], {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
+      env: { ...process.env, OXAGEN_STATUSLINE_LOCK: lockToken },
     });
     child.on("error", dropLock);
     // Name the new process in the lock before this one exits.
@@ -682,7 +767,15 @@ async function check(dataDir) {
     // it started after this check did, or ask Oxagen again.
     const since = Date.now();
     const until = since + CHECK_WAIT_MS;
-    while ((outcome = await refresh({ since })) === "busy" && Date.now() < until) await sleep(250);
+    // The deadline is tested BEFORE each attempt. Testing it after meant a
+    // refresh that started at 19.9s still ran its full REFRESH_DEADLINE_MS, so
+    // `--check` could take CHECK_WAIT_MS + REFRESH_DEADLINE_MS rather than the
+    // CHECK_WAIT_MS the command's own documentation promises.
+    for (;;) {
+      outcome = await refresh({ since });
+      if (outcome !== "busy" || Date.now() >= until) break;
+      await sleep(250);
+    }
   }
   const cache = readCache();
   const time = (value) => (Number.isFinite(value) ? new Date(value).toISOString() : null);
@@ -701,24 +794,40 @@ async function check(dataDir) {
 
 async function main(argv) {
   let mode = "print";
-  let dataDir = process.env.CLAUDE_PLUGIN_DATA || undefined;
-  let handedToken;
+  // No CLAUDE_PLUGIN_DATA default. The mod runs this script with the engine's
+  // environment and `/oxagen:statusline` runs it through the Bash tool with the
+  // plugin-command environment, and the variable is set in some of those and not
+  // others — so a default read from it let the two readers resolve different
+  // choice files, and the toggle silently did nothing. `--data-dir` is passed by
+  // neither, so both read the same file unless a person asks otherwise.
+  let dataDir;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     // --data-dir overrides where the on-or-off choice is kept; without it the
-    // choice sits beside the cache. --lock is internal: startRefresh() passes
-    // the token of the lock it already took to the process it starts, so that
-    // process refreshes under the caller's lock instead of taking a new one.
-    if (arg === "--data-dir") dataDir = argv[++i] || undefined;
-    else if (arg === "--lock") handedToken = argv[++i];
-    else if (["--refresh", "--check", "--on", "--off"].includes(arg)) mode = arg.slice(2);
+    // choice sits beside the cache.
+    if (arg === "--data-dir") {
+      const value = argv[++i];
+      // Without this, `--data-dir --off` swallowed `--off` as the path and
+      // stayed in print mode, so the command reported success and changed
+      // nothing.
+      if (!value || value.startsWith("--")) {
+        process.stderr.write("--data-dir needs a folder path.\n");
+        process.exit(2);
+      }
+      dataDir = value;
+    } else if (["--refresh", "--check", "--on", "--off"].includes(arg)) mode = arg.slice(2);
     else {
       process.stderr.write(
-        `Unknown argument: ${arg}\nUsage: statusline.mjs [--refresh | --check | --on | --off] [--data-dir <path>] [--lock <token>]\n`,
+        `Unknown argument: ${arg}\nUsage: statusline.mjs [--refresh | --check | --on | --off] [--data-dir <path>]\n`,
       );
       process.exit(2);
     }
   }
+  // startRefresh() hands the process it starts the token of the lock it already
+  // took, so that process refreshes under the caller's lock instead of taking a
+  // new one. It travels in the environment rather than argv, which is
+  // world-readable.
+  const handedToken = process.env.OXAGEN_STATUSLINE_LOCK;
 
   if (mode === "refresh") {
     // The token is compared with the lock's, so take only letters and digits.

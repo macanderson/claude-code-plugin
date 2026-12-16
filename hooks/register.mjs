@@ -3,12 +3,12 @@
 // Claude Code's terminal. With no status line of their own, Oxagen's line is
 // the whole status line.
 //
-// The mod never asks Oxagen itself. Every 15 seconds it runs
-// scripts/statusline.mjs, which answers from a cache file at once and
-// refreshes that cache in a background process at most once a minute. The
-// script prints nothing when the person turned the line off, the oxagen CLI is
-// missing, the person is signed out, or this machine is not enrolled. Then the
-// mod adds nothing.
+// The mod never asks Oxagen itself. It runs scripts/statusline.mjs on the
+// interval READ_EVERY_MS below; that script answers from a cache file at once
+// and refreshes the cache in a background process on its own schedule, stated
+// in its own header. The script prints nothing when the person turned the line
+// off, the oxagen CLI is missing, the person is signed out, or this machine is
+// not enrolled. Then the mod adds nothing.
 //
 // Claude Code runs this file inside its own process, with no Node.js APIs:
 // every file, process and timer call goes through `$`.
@@ -82,7 +82,7 @@ function setLine($, next) {
  * the terminal, and two `padding`s narrower again, or Claude Code cuts it.
  */
 function withOxagen(theirs, ours, columns, maxRows, padding = 0) {
-  const rowLimit = typeof maxRows === "number" ? maxRows : 1;
+  const rowLimit = typeof maxRows === "number" && maxRows > 0 ? maxRows : 1;
   // `text` is `string | null`, and a command that emits a trailing newline or a
   // padding row is ordinary. Anything with no visible character is treated as
   // no status line at all: joining onto it produced " · oxagen …", a leading
@@ -97,19 +97,33 @@ function withOxagen(theirs, ours, columns, maxRows, padding = 0) {
   let last = rows.length - 1;
   while (last > 0 && !rows[last].trim()) last -= 1;
   const joined = rows[last].trim() ? `${rows[last]} · ${ours}` : ours;
-  const room = typeof columns === "number" ? columns - 4 - 2 * padding : 0;
-  if (rows.length <= rowLimit && width(joined) <= room) {
+  // An unknown width fails OPEN. Computing `room = 0` from a missing width made
+  // `width(joined) <= room` false for every non-empty line, and with `maxRows`
+  // also missing `rowLimit` was 1, so `rows.length < rowLimit` was `1 < 1` and
+  // the mod added nothing — forever, for everyone who has a status line of
+  // their own, while /oxagen:statusline reported `ok` with a populated line.
+  // Where the width is not known the line takes a row of its own instead, and
+  // the engine cuts that row at the terminal's edge if it has to.
+  const isWidthKnown = typeof columns === "number" && columns > 0;
+  const room = isWidthKnown ? columns - 4 - 2 * padding : 0;
+  if (isWidthKnown && rows.length <= rowLimit && width(joined) <= room) {
+    // Blank rows the person's own command wrote after `last` are theirs, so
+    // they stay: cutting them rewrote their layout to make room for nothing.
     rows[last] = joined;
-    return rows.slice(0, last + 1).join("\n");
+    return rows.join("\n");
   }
   if (rows.length < rowLimit) {
     rows.push(ours);
     return rows.join("\n");
   }
-  return undefined;
+  return isWidthKnown ? undefined : [...rows, ours].join("\n");
 }
 
-/** Characters that take two columns in a terminal: wide East Asian script and emoji. */
+/**
+ * Characters that take two columns in a terminal: wide East Asian script and
+ * emoji. The U+FF00 range stops at U+FF60 (fullwidth forms) rather than running
+ * to U+FFA0, because U+FF61–FF9F is halfwidth katakana and takes one column.
+ */
 const WIDE =
   /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]|\p{Extended_Pictographic}/u;
 
@@ -136,13 +150,24 @@ export function register(on) {
   });
 
   on("ui.render", { component: "StatusLine" }, ($, e, next) => {
+    // Claude Code 2.1.348 says the terminal alone draws `StatusLine`, so this
+    // guard changes nothing today. It is what keeps a later surface from being
+    // handed a width measured for a terminal, and both of Anthropic's own
+    // plugins gate every render hook the same way.
+    if (e.surface !== undefined && e.surface !== "terminal") return next(e);
     // This runs on every frame and is the only entry point the rest of the mod
     // does not already wrap, so a throw here would break the person's own
     // status line rather than hide Oxagen's.
     try {
-      const text = line
-        ? withOxagen(e.props?.text, line, e.props?.columns, e.props?.maxRows, padding)
-        : undefined;
+      // The viewport is where the engine reports the terminal's size, and it is
+      // what Anthropic's own plugins read for width (`e.viewport?.columns`)
+      // while reading `maxRows` off the props. `e.props.columns` stays as a
+      // fallback rather than the source: no declaration of what `StatusLine` is
+      // handed is readable in this build, and reading props alone made the mod
+      // add nothing at all (see withOxagen).
+      const columns = e.viewport?.columns ?? e.props?.columns;
+      const maxRows = e.props?.maxRows ?? e.viewport?.rows;
+      const text = line ? withOxagen(e.props?.text, line, columns, maxRows, padding) : undefined;
       if (text !== undefined) return next({ ...e, props: { ...e.props, text } });
     } catch {}
     return next(e);
