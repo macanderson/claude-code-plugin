@@ -17,6 +17,6 @@ Start a sandbox run from `$ARGUMENTS`.
 2. **Pick the runtime.** Call `list_sandbox_runtimes`. With none, suggest `/oxagen:sandbox-template`. With more than one, ask which. Take the harness and size from the arguments, or else from the runtime's defaults. The harness must be one the runtime installs.
 3. **Confirm.** Show the repository, branch, harness, runtime, size and its price, and the prompt. With no prompt, the run opens a terminal instead. Ask "Start the run?" and wait for a yes.
 4. **Launch.** Call `launch_sandbox_run`.
-5. **Follow.** Call `get_sandbox_run` and report the state. If the launch was refused or the run failed to start, read `get_sandbox_run_trace` and say which step failed and why. Give the run's link in Oxagen. For a terminal run, tell the person that `oxagen sandbox attach <run>` opens it.
+5. **Follow.** Call `get_sandbox_run` and report the state. If the launch was refused or the run failed to start, read `get_sandbox_run_trace` and say which step failed and why. Give the run's link in Oxagen. For a terminal run, tell the person that `oxagen sandbox attach <run>` opens it. For a run with a prompt, offer `/oxagen:watch-run`, which tells the person when the run needs them or ends.
 
 The run bills the model accounts its account source names, and Oxagen cloud bills the sandbox minutes.

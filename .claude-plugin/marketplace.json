@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "oxagen",
-  "description": "Oxagen's plugin for Claude Code.",
+  "description": "Oxagen's plugin for Claude Code and Codex.",
   "owner": {
     "name": "Oxagen",
     "email": "support@oxagen.sh",
@@ -10,7 +10,10 @@
   "plugins": [
     {
       "name": "oxagen",
-      "description": "Set up Oxagen from Claude Code and work with it without leaving the terminal: your queue, your workspace's steering records, cloud sandbox templates, and chat with stella, Oxagen's in-app agent.",
+      "description": "Set up Oxagen and work with it without leaving the terminal: your queue, your workspace's steering records, cloud sandbox templates, and chat with stella, Oxagen's in-app agent. Works in Claude Code and Codex.",
+      "interface": {
+        "displayName": "Oxagen"
+      },
       "author": {
         "name": "Oxagen",
         "email": "support@oxagen.sh",

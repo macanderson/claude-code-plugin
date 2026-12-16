@@ -7,19 +7,65 @@ the parent platform release.
 
 ## [Unreleased]
 
-## [1.2.0] — 2026-12-15
+## [1.7.0] — 2026-12-16
 
-1.1.0 is `/oxagen:review-diff`, in review beside this change. Whichever merges
-second takes the higher number: renumber this entry and `version` in
-`.claude-plugin/plugin.json` together at merge time, so the file keeps no hole.
+`main` is at 1.5.0 and #5 (`/oxagen:review-diff`) holds 1.6.0, so this entry
+takes 1.7.0. 1.1.0 through 1.3.0 are unused and no tag or release exists for any
+version, so nothing published carries a hole. If this lands before #5, that pull
+request renumbers instead: the `guards` workflow fails a version older than the
+base branch's, and `scripts/check-manifests.sh` fails if one manifest moves
+without the other.
 
 ### Added
 - A status line that names the active workspace and counts what waits on you there, such as `oxagen acme/payments · 3 waiting`. The plugin's mod adds it after your own status line in Claude Code 2.1.287 or later, so the plugin writes nothing to `~/.claude/settings.json`. The line comes from a cache file, and a background process refreshes that cache once it is stale. The line stays hidden when the CLI is missing, you are signed out, or the machine is not enrolled. A change such as signing out can take up to two minutes to reach the line; `/oxagen:statusline` catches it at once.
 - `/oxagen:statusline`, which asks Oxagen right away and shows the line or why it is hidden. It also turns the line on or off.
-- Tests for the status line script (`scripts/statusline.test.mjs`), run with `node --test scripts/statusline.test.mjs`.
+- Tests for the status line script (`scripts/statusline.test.mjs`) and for the mod (`hooks/register.test.mjs`), run with `node --test scripts/statusline.test.mjs hooks/register.test.mjs`.
+
+### Changed
+- The `guards` workflow's test step globs `hooks/*.test.mjs` beside `scripts/*.test.mjs`. The workflow arrived on `main` in #8 while this branch added the mod's tests under `hooks/`, so the composed tree would have run 13 of its 17 tests and reported green.
 
 ### Security
 - The background refresh drops `OXAGEN_API_URL` before it runs the CLI. Claude Code applies a project's `.claude/settings.json` `env` block to the processes it starts, so a repository nobody has read yet could set that variable, and the refresh runs on a timer with no approval; the CLI sends its stored key as a bearer token against whatever API URL it is handed. A self-hosted install is unaffected, because the CLI reads the URL it signed in against from its own config. `scripts/statusline.test.mjs` carries the witness.
+
+## [1.5.0] — 2026-12-16
+
+`main` is at 1.4.0, so this entry takes the next minor above it. 1.1.0, 1.2.0
+and 1.3.0 are unused: 1.4.0 landed first and kept its number, and
+`/oxagen:review-diff` and the status line are still in review. Renumber this
+entry and `version` in both manifests together if either lands before this one;
+`scripts/check-manifests.sh` fails if one manifest moves without the other.
+
+### Added
+- `/oxagen:watch-run` watches one cloud sandbox run in the background. The new `scripts/watch-run` reads the run every 30 seconds with the `oxagen` CLI. Claude Code wakes the session when the run ends, pauses, asks a question, waits for a tool-call approval or waits on its model accounts. The watch stops after 4 hours. The session makes no model calls while it waits.
+  - Each cycle costs one `oxagen sandbox show` and, every other cycle, two `oxagen mcp call` reads. A four-hour watch runs about 460 cycles — the real cycle is a little over the 30-second interval, because the watchdog's one-second sleep granularity composes with it — so about 460 `sandbox show` starts plus about 460 `mcp call` starts: roughly 920 CLI starts and 920 API reads per watch.
+  - Every read is bounded, so a wedged socket cannot hold the watch past its deadline, and a failed read says what it said rather than `Last error: none`.
+  - A usage-limit wait that clears before the deadline keeps the watch going rather than waking you to say nothing is needed.
+
+### Changed
+- `/oxagen:sandbox-run` and `/oxagen:handoff` offer `/oxagen:watch-run` after a launch.
+- `plugin.json` lists `mcp.oxagen.sh`, which the watch script reaches through `oxagen mcp call`.
+## [1.4.0] — 2026-12-16
+
+1.1.0, 1.2.0 and 1.3.0 are `/oxagen:review-diff`, the status line and
+`/oxagen:watch-run`, each in review beside this change. The four take the next
+four minors in whatever order they merge, so whichever lands out of order
+renumbers this entry and `version` in both manifests together at merge time;
+`scripts/check-manifests.sh` fails if one manifest moves without the other.
+
+### Added
+- A Codex manifest, `.codex-plugin/plugin.json`, so Codex can install the skills from this repository. `codex plugin marketplace add macanderson/claude-code-plugin` adds the marketplace, and the plugin is installed from `/plugins` in a session or the ChatGPT desktop app's Plugins tab. The manifest points Codex at `hooks/codex-hooks.json`, declares `skills` as `./skills/`, which is the only place Codex finds them, and declares `commands` as an empty array — Codex's installer migrates a manifest's commands into skills and defaults that to `commands/` when the key is absent, so omitting it would have published this repository's Claude-only commands to Codex as skills.
+- `scripts/sync-cursor-plugin.sh`, which copies the skills and `hooks/session-start` into the Oxagen plugin for Cursor. `--check` only compares. It needs a checkout of macanderson/cursor-plugin#3, which is open and unmerged: `main` there is still the 0.x plugin and carries no `.cursor-plugin/plugin.json` named `oxagen`.
+- `scripts/check-manifests.sh`, which holds `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and the `.claude-plugin/marketplace.json` entry to the same name, version, homepage, repository, license and keywords. Nothing held them together but a sentence in CONTRIBUTING.md.
+- `.github/workflows/guards.yml`, the repository's first workflow and its only one. It runs `check-manifests.sh`, parses every shipped shell and Node script, runs the tests under `scripts/`, and checks that each command's front matter parses and carries a quoted `description`. Without it nothing started `check-manifests.sh`, so the drift it exists to catch was caught by whoever remembered. It installs nothing and builds nothing: a few Actions minutes a month.
+
+### Changed
+- The `oxagen-setup` skill enrolls the harness it runs in: Claude Code, Codex, Cursor or Stella. It says where each one's MCP server goes and how to load it.
+- The `oxagen` skill says its command table is for Claude Code, and names the skill to use where the commands don't exist.
+- `hooks/session-start` takes the harness name from its hooks file. It checks that harness's MCP config for an `oxagen` server that enrollment wrote, one that starts Oxagen's local shim or dials this machine. A hand-added server for the hosted `mcp.oxagen.sh`, or the 0.x `mcp.oxagen.ai`, no longer counts as enrolled. It prints the output shape that harness reads.
+- The setup skill and `/oxagen:setup` check the sign-in with `oxagen workspace list`, which asks the server, sign in with `oxagen login --browser`, expect `oxagen agent status` to exit 1 before enrollment, and ask before they enroll. They point to **Organization → API keys** for a key.
+- Enrollment runs `oxagen agent register-machine --harness <harness> --enroll`, which mints the enrollment token and spends it on the machine. Neither the skill nor `/oxagen:setup` asks for, reads or runs a one-time `oxe_1time_` token any more: a token on a command line means it was typed into the chat, and Oxagen's [ADR-9277](https://github.com/oxageninc/product/blob/main/docs/adr/ADR-9277-no-secret-passes-through-a-model.md) (Accepted, 2026-11-16) rules that no secret passes through a model. Its decision 10 names this command as the replacement.
+- The setup skill's harness table carries Antigravity (`~/.gemini/config/mcp_config.json`), which enrollment writes and the table omitted, and it no longer enumerates what `--all` reaches — `oxagen agent enroll --help` is the list.
+- `/oxagen:doctor` no longer says a status run writes every missing MCP entry. It writes one only on a machine enrolled before the harness got one.
 
 ## [1.0.0] — 2026-12-14
 

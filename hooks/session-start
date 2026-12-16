@@ -1,56 +1,209 @@
 #!/usr/bin/env bash
-# SessionStart hook for the Oxagen plugin.
+# SessionStart hook for the Oxagen plugin, in Claude Code, Codex and Cursor.
 #
 # Enrollment (`oxagen agent enroll`), not this plugin, writes Oxagen's MCP
 # server and its recording and steering hooks. This hook only checks whether
-# that has happened. On an enrolled machine it prints nothing. Otherwise it
-# adds two sentences to the session, so the agent points the person to
-# /oxagen:setup instead of calling tools that are not there.
+# that has happened for the harness that runs it. On an enrolled machine it
+# prints nothing. Otherwise it adds a short setup hint to the session, so the
+# agent points the person to setup instead of calling tools that are not there.
+#
+# Usage: session-start [claude-code | codex | cursor]
+# Each plugin's hooks file names its harness. With no argument, the hook
+# guesses from the environment.
+#
+# The source of this file is hooks/session-start in
+# macanderson/claude-code-plugin. The Cursor plugin (macanderson/cursor-plugin)
+# carries a copy that scripts/sync-cursor-plugin.sh makes. Edit the source,
+# never the copy.
 #
 # Keep it bash 3.2 compatible (macOS /bin/bash) and fast: it runs at every
 # session start.
 
 set -uo pipefail
 
+harness="${1:-}"
+# A name this hook does not know is `other`, not Claude Code. `claude-code` had
+# no arm of its own, so it sat under `*` and a typo in a hooks file
+# (`claude_code`, `windsurf`) read Claude Code's config files, printed Claude
+# Code's advice, and then emitted the generic output shape Claude Code does not
+# read — wrong in all three places, and silently.
+case "$harness" in
+    claude-code | codex | cursor | other | "") ;;
+    *) harness=other ;;
+esac
+if [ -z "$harness" ]; then
+    if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
+        harness=cursor
+    elif [ -n "${PLUGIN_ROOT:-}" ]; then
+        # Codex sets PLUGIN_ROOT, and CLAUDE_PLUGIN_ROOT too for compatibility.
+        harness=codex
+    elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -z "${COPILOT_CLI:-}" ]; then
+        harness=claude-code
+    else
+        harness=other
+    fi
+fi
+
+# An enrolled `oxagen` server is taken to start Oxagen's local shim (a
+# `command`) or dial the collector on this machine (a loopback `url`). A server
+# someone added by hand for the hosted mcp.oxagen.sh, or the 0.x plugin's
+# mcp.oxagen.ai, has a remote url and serves no steering, so it does not count.
+#
+# What enrollment writes is settled. In oxageninc/product,
+# `packages/tacho/src/host/mcp-config-writer.ts` writes the JSON entry:
+# `stdioServerEntry` gives it a `command`, `httpServerEntry` gives it a `url`
+# from `gatewayUrl(port, enrollmentId)`, and one of the two is chosen per
+# harness. `host/gateway-entry-writer.ts`'s `codexMcpTable` writes Codex's TOML
+# table, and its `antigravityMcpPath` writes Antigravity's JSON through the same
+# path as Cursor's. So the test below matches both shapes enrollment writes, and
+# nothing else.
+LOOPBACK_URL='^https?://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)'
+
+# True when a JSON config file has an enrolled `oxagen` server under
+# mcpServers. Uses jq, else node. With neither, any `oxagen` server object
+# counts.
 has_oxagen_entry() {
     local file="$1"
     [ -f "$file" ] || return 1
     if command -v jq >/dev/null 2>&1; then
-        jq -e '.mcpServers.oxagen // empty' "$file" >/dev/null 2>&1
+        jq -e --arg re "$LOOPBACK_URL" '
+            .mcpServers.oxagen
+            | objects
+            | select(.command != null or ((.url // "") | test($re)))
+        ' "$file" >/dev/null 2>&1
+    elif command -v node >/dev/null 2>&1; then
+        node -e '
+            const fs = require("fs");
+            let entry;
+            try {
+                entry = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))?.mcpServers?.oxagen;
+            } catch {
+                process.exit(1);
+            }
+            const ok = entry !== null && typeof entry === "object" &&
+                (entry.command != null || new RegExp(process.argv[2]).test(entry.url ?? ""));
+            process.exit(ok ? 0 : 1);
+        ' "$file" "$LOOPBACK_URL" >/dev/null 2>&1
     else
-        grep -q '"oxagen"[[:space:]]*:' "$file" 2>/dev/null
+        # Neither jq nor node. A plain grep cannot read a nested object, so it
+        # cannot tell an enrolled entry from a hand-added hosted one — and
+        # matching `"oxagen": {` alone returned a false ALL-CLEAR for exactly
+        # the hosted shape the strict test exists to reject. Requiring a
+        # `command` or a loopback `url` somewhere after the key is still not a
+        # parse, but it errs the other way: a hosted-only entry no longer reads
+        # as enrolled, and the worst case is the hint on a machine that is.
+        grep -A 8 '"oxagen"[[:space:]]*:[[:space:]]*{' "$file" 2>/dev/null |
+            grep -qE '"command"[[:space:]]*:|"url"[[:space:]]*:[[:space:]]*"https?://(127\.0\.0\.1|localhost|\[::1\])'
     fi
 }
 
+# True when Codex's config.toml has the [mcp_servers.oxagen] table that
+# `oxagen agent enroll --harness codex` writes, with a command or a loopback
+# url in it.
+has_codex_entry() {
+    local file="$1"
+    [ -f "$file" ] || return 1
+    OXAGEN_LOOPBACK_URL="$LOOPBACK_URL" awk '
+        /^[[:space:]]*\[/ {
+            inside = ($0 ~ /^[[:space:]]*\[[[:space:]]*mcp_servers\.("oxagen"|oxagen)[[:space:]]*\]/)
+            next
+        }
+        inside && /^[[:space:]]*command[[:space:]]*=/ { found = 1 }
+        inside && /^[[:space:]]*url[[:space:]]*=/ {
+            value = $0
+            sub(/^[^=]*=[[:space:]]*["\047]?/, "", value)
+            if (value ~ ENVIRON["OXAGEN_LOOPBACK_URL"]) found = 1
+        }
+        END { exit found ? 0 : 1 }
+    ' "$file" 2>/dev/null
+}
+
 enrolled=0
-if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
-    has_oxagen_entry "${OXAGEN_CLOUD_CLAUDE_DIR:-$HOME/.config/oxagen/cloud-claude}/.claude.json" && enrolled=1
-fi
-has_oxagen_entry "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" && enrolled=1
-if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
-    has_oxagen_entry "${CLAUDE_PROJECT_DIR}/.mcp.json" && enrolled=1
-fi
+case "$harness" in
+    codex)
+        label="Codex"
+        has_codex_entry "${CODEX_HOME:-$HOME/.codex}/config.toml" && enrolled=1
+        ;;
+    cursor)
+        label="Cursor"
+        # Enrollment writes mcp.json into one folder, the one Oxagen resolves
+        # as Cursor's config folder: CURSOR_CONFIG_DIR when it is set, else
+        # XDG_CONFIG_HOME/cursor when that is set and this is not macOS or
+        # Windows, else ~/.cursor. It never writes the project's
+        # .cursor/mcp.json, where the 0.x installer left a server with no
+        # steering.
+        # Both folders are read, not just the one this environment resolves
+        # to. The resolution depends on CURSOR_CONFIG_DIR and XDG_CONFIG_HOME,
+        # and the environment at hook time is not the environment at enroll
+        # time: someone who enrolled from a login shell and starts Cursor from
+        # a launcher resolved one folder then and the other now, and got a
+        # permanent "not enrolled" hint. The hint is advisory, so reading both
+        # cannot produce a wrong positive that matters.
+        for cursor_dir in \
+            "${CURSOR_CONFIG_DIR:-}" \
+            "$HOME/.cursor" \
+            "${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/cursor}"; do
+            [ -n "$cursor_dir" ] || continue
+            has_oxagen_entry "$cursor_dir/mcp.json" && enrolled=1
+        done
+        ;;
+    other)
+        # An unknown harness keeps no config file this script knows, so it is
+        # not read for one: looking in Claude Code's files and then printing
+        # Claude Code's advice sends the person to the wrong place twice.
+        label=""
+        ;;
+    claude-code)
+        label="Claude Code"
+        if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
+            has_oxagen_entry "${OXAGEN_CLOUD_CLAUDE_DIR:-$HOME/.config/oxagen/cloud-claude}/.claude.json" && enrolled=1
+        fi
+        has_oxagen_entry "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" && enrolled=1
+        if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
+            has_oxagen_entry "${CLAUDE_PROJECT_DIR}/.mcp.json" && enrolled=1
+        fi
+        ;;
+esac
 
 [ "$enrolled" = "1" ] && exit 0
 
-if command -v oxagen >/dev/null 2>&1; then
-    state="The oxagen CLI is installed, but this machine is not enrolled"
-else
+if ! command -v oxagen >/dev/null 2>&1; then
     state="The oxagen CLI is not installed on this machine"
+elif [ -n "$label" ]; then
+    state="The oxagen CLI is installed, but no enrolled Oxagen server was found in ${label}'s config on this machine"
+else
+    state="The oxagen CLI is installed, but no enrolled Oxagen server was found in this machine's config"
 fi
-context="The Oxagen plugin is installed. ${state}, so Oxagen's MCP tools and the workspace's steering records are not available in this session. If the person asks about Oxagen or runs an /oxagen command, suggest /oxagen:setup first."
+case "$harness" in
+    codex | cursor)
+        next="If the person asks about Oxagen, offer to set it up with the oxagen-setup skill first."
+        ;;
+    other)
+        next="If the person asks about Oxagen, offer to set it up with the oxagen-setup skill first, which names the step for this harness."
+        ;;
+    claude-code)
+        next="If the person asks about Oxagen or runs an /oxagen command, suggest /oxagen:setup first."
+        ;;
+    *)
+        next="If the person asks about Oxagen, offer to set it up with the oxagen-setup skill first, which names the step for this harness."
+        ;;
+esac
+context="The Oxagen plugin is installed. ${state}, so Oxagen's MCP tools and the workspace's steering records are not available in this session. ${next}"
 
 # Each harness reads a different shape:
-# - Cursor sets CURSOR_PLUGIN_ROOT and reads top-level additional_context.
-# - Claude Code sets CLAUDE_PLUGIN_ROOT and reads
-#   hookSpecificOutput.additionalContext.
+# - Cursor reads top-level additional_context.
+# - Claude Code and Codex read hookSpecificOutput.additionalContext.
 # - Others read top-level additionalContext.
 # The context holds no quote, backslash or newline, so it needs no escaping.
-if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
-    printf '{"additional_context":"%s"}\n' "$context"
-elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -z "${COPILOT_CLI:-}" ]; then
-    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$context"
-else
-    printf '{"additionalContext":"%s"}\n' "$context"
-fi
+case "$harness" in
+    cursor)
+        printf '{"additional_context":"%s"}\n' "$context"
+        ;;
+    claude-code | codex)
+        printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$context"
+        ;;
+    *)
+        printf '{"additionalContext":"%s"}\n' "$context"
+        ;;
+esac
 exit 0

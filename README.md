@@ -1,4 +1,4 @@
-# Oxagen plugin for Claude Code
+# Oxagen plugin for Claude Code and Codex
 
 Set up [Oxagen](https://oxagen.sh) from Claude Code, then work with it without leaving the terminal: see what waits on you, pick up work items, read and propose steering records, build cloud sandbox environments, and talk to stella, Oxagen's in-app agent.
 
@@ -21,15 +21,31 @@ Then run:
 
 `/oxagen:setup` installs the `oxagen` CLI if it is missing (it asks first), signs you in, and enrolls this machine with `oxagen agent enroll --harness claude-code`. Start a new Claude Code session afterwards. `/mcp` then lists `oxagen`, and `/oxagen:doctor` checks that steering answers.
 
+## Codex and Cursor
+
+The skills under `skills/` also work in Codex and Cursor. The `/oxagen:` commands are for Claude Code only.
+
+**Codex.** This repository is a Codex plugin too. Codex reads its manifest from `.codex-plugin/plugin.json`, the compatibility path rather than a root `plugin.json`, so that Claude Code keeps reading `.claude-plugin/plugin.json` untouched. Because the package ships a lifecycle hook, it is not eligible for the public plugin directory; it installs from this marketplace. Add the marketplace in your terminal:
+
+```text
+codex plugin marketplace add macanderson/claude-code-plugin
+```
+
+Then install the plugin from `/plugins` in a Codex session, or from the Plugins tab in the ChatGPT desktop app. Those are the documented install surfaces; `codex plugin` itself documents only the `marketplace` subcommands.
+
+Codex lists the skills as `oxagen:oxagen`, `oxagen:oxagen-setup`, `oxagen:steering-records` and `oxagen:sandbox-templates`. Ask Codex to set up Oxagen, and the `oxagen-setup` skill enrolls Codex with `oxagen agent enroll --harness codex`. Codex asks you to review and trust the plugin's SessionStart hook before it runs. Codex finds skills under `skills/` alone, so the `/oxagen:` commands never reach it.
+
+**Cursor.** The Oxagen plugin for Cursor lives in [macanderson/cursor-plugin](https://github.com/macanderson/cursor-plugin), where the rewrite that gives it these skills is open and unmerged as #3. Once it lands, that plugin will carry the same skills and the same SessionStart check. This repository is the source of both, and `CONTRIBUTING.md` says how to copy a change into the Cursor plugin. Until #3 merges, what is installable from that repository is still the 0.x plugin, and `scripts/sync-cursor-plugin.sh` only runs against a checkout of #3.
+
 ## How it fits with enrollment
 
 Enrollment, not this plugin, connects Claude Code to Oxagen. `oxagen agent enroll` writes Oxagen's MCP server and the hooks that record each run and load the workspace's steering. Enrollment owns them because:
 
 - **Steering answers only through the enrolled server.** The hosted server at `mcp.oxagen.sh` serves Oxagen's other tools, but its steering calls refuse with `no_wrapped_run`.
-- **Enrollment wraps every harness the same way.** Claude Code, Codex, Cursor and Stella all get the same server and hooks, and `oxagen agent status` checks and repairs them.
-- **A second copy would duplicate everything.** If the plugin shipped the server too, you would get two `oxagen` servers with the same tools under different names, and every run would be recorded twice.
+- **Enrollment wraps every harness the same way.** Claude Code, Codex, Cursor and Stella all get the same server and hooks, and `oxagen agent status` checks them.
+- **A second copy would duplicate everything.** If the plugin shipped the server too, you would get two `oxagen` servers with the same tools under different names, and the agent could call the one that serves no steering.
 
-So the plugin ships no MCP server and no recording hooks. It ships skills that teach Claude how Oxagen works, commands that drive the tools enrollment provides, one SessionStart check, and a status line. On a machine that is not enrolled yet, that check tells Claude to suggest `/oxagen:setup`. On an enrolled machine it prints nothing.
+So the plugin ships no MCP server and no recording hooks. It ships skills that teach Claude how Oxagen works, commands that drive the tools enrollment provides, one SessionStart check, a status line, and one script that `/oxagen:watch-run` runs in the background. On a machine that is not enrolled yet, that check tells Claude to suggest `/oxagen:setup`. On an enrolled machine it prints nothing.
 
 ## Status line
 
@@ -86,6 +102,7 @@ Run `/oxagen:statusline` to see the line, or why it is hidden. It asks Oxagen ri
 | `/oxagen:sandbox-template [starter] [services]` | Reads this repository, previews a template, opens its steering PR, creates the cloud environment, and builds and tests it |
 | `/oxagen:sandbox-run [prompt]` | Starts an agent on this repository in a cloud sandbox, with a prompt or a terminal |
 | `/oxagen:handoff` | Writes a handoff prompt from this session and starts a cloud sandbox run that finishes the work |
+| `/oxagen:watch-run [run id]` | Watches a sandbox run in the background and tells you when it needs you or ends, with no model calls while it waits |
 
 ### Runs and spend
 
@@ -105,7 +122,7 @@ Commands that start paid sandboxes or open pull requests show you what they will
 | `steering-records` | You draft, edit or review a steering record, or `oxagen check` fails |
 | `sandbox-templates` | You build or fix a cloud environment's template |
 
-The skills name tools without a harness prefix and hold no Claude Code-specific steps, so a Codex or Cursor plugin can reuse them as they are.
+The skills name tools without a harness prefix. Where a step differs by harness, the skill says which harness it is for, so Codex and the Cursor plugin use the same files.
 
 ## Layout
 
@@ -114,16 +131,23 @@ The skills name tools without a harness prefix and hold no Claude Code-specific 
   plugin.json         the plugin manifest
   marketplace.json    the marketplace listing
 commands/             one file per /oxagen: command
-skills/               the four skills above
+skills/               the skills above
 hooks/
   hooks.json          registers the SessionStart check and the status line mod
   register.mjs        the mod that adds Oxagen's line to the status line
   session-start       prints a setup hint on a machine that is not enrolled
   run-hook.cmd        runs the hook with bash on macOS, Linux and Windows
+  codex-hooks.json    registers the same check for Codex
+.codex-plugin/
+  plugin.json         the Codex manifest
 scripts/
-  statusline.mjs      prints the status line text from its cache and refreshes the cache
-  statusline.test.mjs tests for it, beside hooks/register.test.mjs for the mod:
-                      `node --test scripts/statusline.test.mjs hooks/register.test.mjs`
+  statusline.mjs         prints the status line text from its cache and refreshes the cache
+  statusline.test.mjs    tests for it, beside hooks/register.test.mjs for the mod:
+                         `node --test scripts/statusline.test.mjs hooks/register.test.mjs`
+  watch-run              reads a sandbox run every 30 seconds for /oxagen:watch-run
+                         needs bash, as Claude Code's own Bash tool does
+  sync-cursor-plugin.sh  copies the skills and the hook into cursor-plugin
+  check-manifests.sh     checks the three manifests still agree
 ```
 
 ## Upgrading from 0.x

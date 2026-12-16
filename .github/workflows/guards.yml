@@ -1,0 +1,111 @@
+# The repository's guards, and the only workflow it has.
+#
+# `scripts/check-manifests.sh` existed before this file and nothing started it,
+# so the drift it exists to catch — one manifest's version moving without the
+# other's — was caught by whoever happened to remember. The same was true of the
+# syntax of the shipped scripts and of the status line's own tests.
+#
+# Cost: one ubuntu runner for well under a minute per pull request. It installs
+# nothing, builds nothing and makes no network call beyond the checkout, so it
+# is a few GitHub Actions minutes a month against the $1,000 operating ceiling.
+name: guards
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  guards:
+    name: manifests, syntax and tests
+    runs-on: ubuntu-latest
+    steps:
+      # Pinned to a commit, not to `v5`: a tag is a pointer the action's owner
+      # can retarget, and this step runs with the job's `contents: read`
+      # credential before any guard sees the tree. The sha below is what
+      # `git ls-remote https://github.com/actions/checkout refs/tags/v5.1.0`
+      # answered on 2026-12-16, which is also where `v5` pointed that day.
+      # Bumping it means resolving the new tag the same way.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: The two manifests and the marketplace entry agree
+        run: ./scripts/check-manifests.sh
+
+      - name: Every shipped shell script parses
+        run: |
+          # hooks/session-start is a file, so the `hooks/session-start/*` this
+          # list used to carry expanded to nothing and the hook — the one shell
+          # script the plugin ships to every install — was never parsed here.
+          for f in scripts/watch-run scripts/*.sh hooks/session-start; do
+            [ -f "$f" ] || continue
+            case "$f" in *.cmd) continue ;; esac
+            head -n1 "$f" | grep -qE '^#!.*(ba)?sh' || continue
+            echo "bash -n $f"
+            bash -n "$f"
+          done
+
+      - name: Every shipped Node script parses
+        run: |
+          for f in scripts/*.mjs hooks/*.mjs; do
+            [ -f "$f" ] || continue
+            echo "node --check $f"
+            node --check "$f"
+          done
+
+      # `hooks/` is in the glob as well as `scripts/`. This branch adds
+      # `hooks/register.test.mjs` for the status-line mod, and a step that
+      # globbed `scripts/` alone would have run 13 of the 17 tests and
+      # reported green — the drift this workflow exists to catch, one
+      # directory over.
+      - name: Tests
+        run: |
+          files=$(ls scripts/*.test.mjs hooks/*.test.mjs 2>/dev/null || true)
+          if [ -n "$files" ]; then
+            node --test $files
+          else
+            echo "no test files"
+          fi
+
+      - name: Every command's front matter parses, and names a description
+        run: node scripts/check-commands.mjs commands
+
+      # `check-manifests.sh` compares the three manifests in this tree with each
+      # other, so two pull requests that bump from the same release both pass:
+      # each one agrees with itself. The second to merge can still land a
+      # version older than the one already on the base branch, and the plugin
+      # then advertises a stale release. Equal versions pass — a pull request
+      # that changes no version is the ordinary case.
+      - name: The version is not older than the base branch's
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --depth=1 origin "$BASE_REF"
+          git show "FETCH_HEAD:.claude-plugin/plugin.json" > "$RUNNER_TEMP/base-plugin.json"
+          node -e '
+            const { readFileSync } = require("node:fs");
+            const version = (p) => {
+              const raw = JSON.parse(readFileSync(p, "utf8")).version;
+              const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(raw ?? ""));
+              if (!m) {
+                console.error(`guards: ${p} has no major.minor.patch version`);
+                process.exit(1);
+              }
+              return [raw, m.slice(1).map(Number)];
+            };
+            const [baseRaw, base] = version(process.argv[1]);
+            const [headRaw, head] = version(process.argv[2]);
+            for (let i = 0; i < 3; i++) {
+              if (head[i] > base[i]) break;
+              if (head[i] < base[i]) {
+                console.error(
+                  `guards: version ${headRaw} is older than ${baseRaw}, already on ${process.env.BASE_REF}. Rebase and bump past it.`
+                );
+                process.exit(1);
+              }
+            }
+            console.log(`version ${headRaw} is not older than ${baseRaw} on ${process.env.BASE_REF}`);
+          ' "$RUNNER_TEMP/base-plugin.json" .claude-plugin/plugin.json
