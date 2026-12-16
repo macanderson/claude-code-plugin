@@ -21,15 +21,35 @@ Then start Codex with that `HOME` and `CODEX_HOME`, install the plugin from
 `/plugins`, and check that it lists the `oxagen:` skills. `codex plugin`
 documents only its `marketplace` subcommands, so install through `/plugins` or
 the desktop app rather than a `codex plugin add`. Run `codex plugin --help`
-once and record in your pull request what the binary actually offers: this
-recipe is the only verification path the repository has, because there is no
-CI and no test suite.
+once and record in your pull request what the binary actually offers: no
+automated check can install the plugin into a real Codex, so this recipe is
+what stands in for that.
 
 Check the manifests agree before you push:
 
 ```bash
 scripts/check-manifests.sh
 ```
+
+## What CI checks
+
+`.github/workflows/guards.yml` runs one job, `manifests, syntax and tests`, on
+every pull request and on each push to `main`. It installs nothing and makes no
+network call beyond the checkout. Its steps:
+
+- **The two manifests and the marketplace entry agree** — `scripts/check-manifests.sh`.
+- **Every shipped shell script parses** — `bash -n` over `scripts/` and `hooks/session-start`.
+- **Every shipped Node script parses** — `node --check` over `scripts/*.mjs`.
+- **Tests** — `node --test scripts/*.test.mjs`.
+- **Every command's front matter parses, and names a description** —
+  `scripts/check-commands.mjs`, which parses the front-matter block rather than
+  matching its delimiters.
+- **The version is not older than the base branch's** — on a pull request only.
+  Two branches bumping from one release each agree with themselves, so this is
+  what stops the second to merge advertising a stale version.
+
+Run the first five locally before you push; each one is the command above, and
+none of them needs a network.
 
 ## Rules for this plugin
 
