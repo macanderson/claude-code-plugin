@@ -15,8 +15,20 @@ To try the plugin in Codex without touching your own Codex setup, point `HOME` a
 ```bash
 try="$(mktemp -d)"; mkdir -p "$try/.codex"
 HOME="$try" CODEX_HOME="$try/.codex" codex plugin marketplace add "$(pwd)"
-HOME="$try" CODEX_HOME="$try/.codex" codex plugin add oxagen@oxagen
-HOME="$try" CODEX_HOME="$try/.codex" codex debug prompt-input "hello"   # lists the oxagen: skills
+```
+
+Then start Codex with that `HOME` and `CODEX_HOME`, install the plugin from
+`/plugins`, and check that it lists the `oxagen:` skills. `codex plugin`
+documents only its `marketplace` subcommands, so install through `/plugins` or
+the desktop app rather than a `codex plugin add`. Run `codex plugin --help`
+once and record in your pull request what the binary actually offers: this
+recipe is the only verification path the repository has, because there is no
+CI and no test suite.
+
+Check the manifests agree before you push:
+
+```bash
+scripts/check-manifests.sh
 ```
 
 ## Rules for this plugin

@@ -10,7 +10,7 @@ Set up Oxagen on this machine for Claude Code. Follow the `oxagen-setup` skill s
 
 The person's argument, if any: `$ARGUMENTS`. An argument that starts with `oxe_1time_` is a one-time enrollment token from the app's **Agents** page. It names its own organization, workspace and agent, so skip steps 2 and 3 and pass it to `oxagen agent enroll --token`. Do not repeat the token back in your reply.
 
-`oxagen agent status` exits 1 when Claude Code is not enrolled yet. That is expected before step 5, not a failure.
+`oxagen agent status` exits 1 when Claude Code is not enrolled yet, which is what step 5 is for. Read that exit code as the state before enrollment.
 
 1. Check for the CLI and Node.js. Ask before you run `npm install -g @oxagen/cli`.
 2. Check the sign-in with `oxagen workspace list --json`, which asks Oxagen's server. Run `oxagen login --browser` only if nobody is signed in or the sign-in has ended. It opens a browser, so tell the person to finish there.

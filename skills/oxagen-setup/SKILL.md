@@ -24,7 +24,7 @@ Below, `<harness>` stands for the name in the second column.
 
 ## Steps
 
-Run each step and read its output. Stop at the first failure, explain it in plain words, and give the fix from the table below. One exit code is not a failure: `oxagen agent status` exits 1 when this machine has no healthy enrollment yet, which is what you expect before step 5.
+Run each step and read its output. Stop at the first failure, explain it in plain words, and give the fix from the table below. Read one exit code as a state: `oxagen agent status` exits 1 when this machine has no healthy enrollment yet, which is what you expect before step 5.
 
 If the person has a one-time enrollment token from the app's **Agents** page (it starts with `oxe_1time_`), skip steps 2 and 3. The token names its own organization, workspace and agent, and needs no sign-in. It expires 30 minutes after it is made and works once. Never repeat it in your reply.
 
@@ -44,7 +44,7 @@ If the person has a one-time enrollment token from the app's **Agents** page (it
 | Enroll refuses to run as root | The collector must run as the person who runs the agent | Run it as that person. `--allow-root` exists, but only use it in a container the person owns |
 | `no_wrapped_run` from a steering tool | The session reaches Oxagen through an API key or the hosted server, not the enrolled entry | Enroll, then start a new session |
 | Two `oxagen` servers in the harness's MCP list | An `oxagen` entry someone added by hand sits beside the enrolled one | Remove or rename the hand-added entry, keep the enrolled one, and run `oxagen agent enroll --harness <harness>` again. Add `--force` only if the person agrees, because it replaces the enrollment |
-| `invalid_grant` | The sign-in approval ended. It lasts 30 days | Run `oxagen login` again |
+| `invalid_grant` | The sign-in approval ended. It lasts 30 days | Run `oxagen login --browser` again, as step 2 does |
 | The tools stay missing after a restart | The harness has no `oxagen` entry. A machine enrolled before that harness got one never had it, and someone may have removed it | Run `oxagen agent status`, which writes the entry on a machine enrolled before the harness got one. If the entry is still missing, run `oxagen agent enroll --harness <harness>` again. Then start a new session |
 | Nothing works and the cause is unclear | | Run `oxagen logs -n 50` and read the newest `error` lines |
 

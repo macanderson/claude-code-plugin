@@ -8,8 +8,11 @@ the parent platform release.
 ## [Unreleased]
 
 ### Added
-- A Codex manifest, `.codex-plugin/plugin.json`, so Codex can install the skills from this repository: `codex plugin marketplace add macanderson/claude-code-plugin` adds the marketplace, and `codex plugin add oxagen@oxagen` installs the plugin. The manifest points Codex at `hooks/codex-hooks.json`, and its empty `commands` list keeps Codex from turning the Claude Code commands into skills.
-- `scripts/sync-cursor-plugin.sh`, which copies the skills and `hooks/session-start` into the Oxagen plugin for Cursor. `--check` only compares.
+- A Codex manifest, `.codex-plugin/plugin.json`, so Codex can install the skills from this repository. `codex plugin marketplace add macanderson/claude-code-plugin` adds the marketplace, and the plugin is installed from `/plugins` in a session or the ChatGPT desktop app's Plugins tab. The manifest points Codex at `hooks/codex-hooks.json`, and declares `skills` as `./skills/`, which is the only place Codex finds them.
+- `scripts/sync-cursor-plugin.sh`, which copies the skills and `hooks/session-start` into the Oxagen plugin for Cursor. `--check` only compares. It needs a checkout of macanderson/cursor-plugin#3, which is open and unmerged: `main` there is still the 0.x plugin and carries no `.cursor-plugin/plugin.json` named `oxagen`.
+- `scripts/check-manifests.sh`, which holds `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and the `.claude-plugin/marketplace.json` entry to the same name, version, homepage, repository, license and keywords. Nothing held them together but a sentence in CONTRIBUTING.md.
+
+This work has no version of its own yet: both manifests still read 1.0.0, so a Codex install of 1.0.0 would not be Claude Code's released 1.0.0. Give it a number at merge time and bump both manifests together — `scripts/check-manifests.sh` fails if one moves without the other.
 
 ### Changed
 - The `oxagen-setup` skill enrolls the harness it runs in: Claude Code, Codex, Cursor or Stella. It says where each one's MCP server goes and how to load it.

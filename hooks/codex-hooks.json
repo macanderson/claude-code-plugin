@@ -1,8 +1,9 @@
 {
-  "description": "Oxagen's setup check for Codex. It prints a setup hint when Codex on this machine is not enrolled with Oxagen, and nothing when it is.",
+  "description": "Oxagen's setup check for Codex. It prints a setup hint when Codex on this machine is not enrolled with Oxagen, and nothing when it is. It matches the same session sources as the Claude Code copy, so it does not also fire on resume and fork.",
   "hooks": {
     "SessionStart": [
       {
+        "matcher": "startup|clear|compact",
         "hooks": [
           {
             "type": "command",

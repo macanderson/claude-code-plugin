@@ -14,49 +14,85 @@
 # repository, and prints which files differ.
 #
 # The script copies skills/ and hooks/session-start only. The Cursor plugin's
-# manifest, hooks.json and commands are its own. It needs node to read the
-# Cursor manifest, and it refuses to overwrite uncommitted changes there.
+# manifest, hooks.json and commands are its own. It needs jq or node to read the
+# Cursor manifest, and it refuses to overwrite uncommitted changes there or to
+# write into a destination that is not a git work tree.
+#
+# The destination must be a checkout that carries .cursor-plugin/plugin.json
+# with name "oxagen". macanderson/cursor-plugin#3 is what adds it; until that
+# pull request lands, point this script at that branch.
 
 set -euo pipefail
 unset CDPATH
 
-check=0
-if [ "${1:-}" = "--check" ]; then
-    check=1
-    shift
-fi
-if [ "$#" -ne 1 ]; then
+usage() {
     echo "usage: $0 [--check] <path to cursor-plugin>" >&2
+}
+
+check=0
+target=""
+for arg in "$@"; do
+    case "$arg" in
+        --check) check=1 ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -*)
+            echo "Unknown option $arg." >&2
+            usage
+            exit 2
+            ;;
+        *)
+            if [ -n "$target" ]; then
+                echo "Name one folder." >&2
+                usage
+                exit 2
+            fi
+            target="$arg"
+            ;;
+    esac
+done
+if [ -z "$target" ]; then
+    usage
     exit 2
 fi
 
 src="$(cd -P "$(dirname "$0")/.." && pwd -P)"
-if [ ! -d "$1" ]; then
-    echo "$1 is not a folder." >&2
+if [ ! -d "$target" ]; then
+    echo "$target is not a folder." >&2
     exit 2
 fi
-dest="$(cd -P "$1" && pwd -P)"
+dest="$(cd -P "$target" && pwd -P)"
 manifest="$dest/.cursor-plugin/plugin.json"
 
 if [ "$src" -ef "$dest" ]; then
     echo "The source and the destination are the same folder." >&2
     exit 2
 fi
-if ! command -v node >/dev/null 2>&1; then
-    echo "This script needs node to read $manifest." >&2
-    exit 2
-fi
-name="$(node -e '
-    const fs = require("fs");
-    try {
-        const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-        process.stdout.write(typeof manifest.name === "string" ? manifest.name : "");
-    } catch {
-        process.stdout.write("");
-    }
-' "$manifest")"
+# jq first, then node, the order hooks/session-start uses.
+read_name() {
+    if command -v jq >/dev/null 2>&1; then
+        jq -r 'if (.name | type) == "string" then .name else "" end' "$1" 2>/dev/null
+    elif command -v node >/dev/null 2>&1; then
+        node -e '
+            const fs = require("fs");
+            try {
+                const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                process.stdout.write(typeof manifest.name === "string" ? manifest.name : "");
+            } catch {
+                process.stdout.write("");
+            }
+        ' "$1"
+    else
+        echo "This script needs jq or node to read a manifest." >&2
+        exit 2
+    fi
+}
+name="$(read_name "$manifest")"
 if [ "$name" != "oxagen" ]; then
     echo "$dest is not a checkout of the Oxagen plugin for Cursor: $manifest is missing, or its name is not oxagen." >&2
+    echo "The rewrite that adds it is macanderson/cursor-plugin#3, which is open and unmerged. Until it lands, check out that branch and point this script at it." >&2
     exit 2
 fi
 for part in skills hooks/session-start; do
@@ -82,22 +118,38 @@ if [ "$check" = "1" ]; then
     if [ "$status" = "0" ]; then
         echo "cursor-plugin's skills and hooks/session-start match this repository."
     else
-        echo "cursor-plugin's copies differ. Run $0 $1 to update them." >&2
+        echo "cursor-plugin's copies differ. Run $0 $target to update them." >&2
     fi
     exit "$status"
 fi
 
-if git -C "$dest" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    if [ -n "$(git -C "$dest" status --porcelain -- skills hooks/session-start)" ]; then
-        echo "$dest has uncommitted changes in skills/ or hooks/session-start. Commit or discard them first, so this copy does not overwrite them." >&2
-        exit 1
-    fi
+if git -C "$dest" rev-parse --is-inside-work-tree >/dev/null 2>&1 &&
+    [ -n "$(git -C "$dest" status --porcelain -- skills hooks/session-start)" ]; then
+    echo "$dest has uncommitted changes in skills/ or hooks/session-start. Commit or discard them first, so this copy does not overwrite them." >&2
+    exit 1
 fi
 
-# Build the new copies beside the old ones, then swap them in, so a failed
-# copy leaves the checkout as it was.
+# Build the new copies beside the old ones, then swap them in. The clean-tree
+# guard above is what makes the overwrite recoverable, so a destination that is
+# not a git work tree is refused rather than copied into with no net.
+if ! git -C "$dest" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "$dest is not a git work tree, so an overwrite here could not be undone. Clone cursor-plugin and point this script at the clone." >&2
+    exit 2
+fi
+
 stage="$(mktemp -d "$dest/.sync-cursor-plugin.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
+# The old skills/ is moved aside before the new one lands, so between the two
+# moves the only copy is inside the stage. A plain `rm -rf "$stage"` on EXIT
+# then deleted it outright when a SIGINT, ENOSPC or EXDEV landed in that
+# window. The trap puts it back first.
+restore() {
+    if [ ! -e "$dest/skills" ] && [ -e "$stage/skills.old" ]; then
+        mv "$stage/skills.old" "$dest/skills" &&
+            echo "The copy failed, so the previous skills/ was put back." >&2
+    fi
+    rm -rf "$stage"
+}
+trap restore EXIT
 cp -R "$src/skills" "$stage/skills"
 cp "$src/hooks/session-start" "$stage/session-start"
 chmod +x "$stage/session-start"

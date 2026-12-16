@@ -35,10 +35,18 @@ if [ -z "$harness" ]; then
     fi
 fi
 
-# An enrolled `oxagen` server starts Oxagen's local shim (a `command`) or
-# dials the collector on this machine (a loopback `url`). A server someone
-# added by hand for the hosted mcp.oxagen.sh, or the 0.x plugin's
+# An enrolled `oxagen` server is taken to start Oxagen's local shim (a
+# `command`) or dial the collector on this machine (a loopback `url`). A server
+# someone added by hand for the hosted mcp.oxagen.sh, or the 0.x plugin's
 # mcp.oxagen.ai, has a remote url and serves no steering, so it does not count.
+#
+# What `oxagen agent enroll` writes is not established here: nothing in this
+# repository names the CLI version or the function that writes the entry, and
+# the function that would settle it lives in oxageninc/product. So a strict
+# test that misses a shape enrollment really writes would call an enrolled
+# machine un-enrolled, which is why the hint below says the entry does not look
+# enrolled rather than that the machine is not. Cite the writing function here
+# when somebody can reach it, and the hint can go back to being definite.
 LOOPBACK_URL='^https?://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)'
 
 # True when a JSON config file has an enrolled `oxagen` server under
@@ -106,16 +114,26 @@ case "$harness" in
         # Windows, else ~/.cursor. It never writes the project's
         # .cursor/mcp.json, where the 0.x installer left a server with no
         # steering.
-        cursor_dir="$HOME/.cursor"
-        if [ -n "${CURSOR_CONFIG_DIR:-}" ]; then
-            cursor_dir="$CURSOR_CONFIG_DIR"
-        elif [ -n "${XDG_CONFIG_HOME:-}" ]; then
-            case "$(uname -s 2>/dev/null)" in
-                Darwin | MINGW* | MSYS* | CYGWIN*) ;;
-                *) cursor_dir="$XDG_CONFIG_HOME/cursor" ;;
-            esac
-        fi
-        has_oxagen_entry "$cursor_dir/mcp.json" && enrolled=1
+        # Both folders are read, not just the one this environment resolves
+        # to. The resolution depends on CURSOR_CONFIG_DIR and XDG_CONFIG_HOME,
+        # and the environment at hook time is not the environment at enroll
+        # time: someone who enrolled from a login shell and starts Cursor from
+        # a launcher resolved one folder then and the other now, and got a
+        # permanent "not enrolled" hint. The hint is advisory, so reading both
+        # cannot produce a wrong positive that matters.
+        for cursor_dir in \
+            "${CURSOR_CONFIG_DIR:-}" \
+            "$HOME/.cursor" \
+            "${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/cursor}"; do
+            [ -n "$cursor_dir" ] || continue
+            has_oxagen_entry "$cursor_dir/mcp.json" && enrolled=1
+        done
+        ;;
+    other)
+        # An unknown harness keeps no config file this script knows, so it is
+        # not read for one: looking in Claude Code's files and then printing
+        # Claude Code's advice sends the person to the wrong place twice.
+        label=""
         ;;
     *)
         label=""
@@ -135,13 +153,16 @@ esac
 if ! command -v oxagen >/dev/null 2>&1; then
     state="The oxagen CLI is not installed on this machine"
 elif [ -n "$label" ]; then
-    state="The oxagen CLI is installed, but ${label} on this machine is not enrolled"
+    state="The oxagen CLI is installed, but no enrolled Oxagen server was found in ${label}'s config on this machine"
 else
-    state="The oxagen CLI is installed, but this machine is not enrolled"
+    state="The oxagen CLI is installed, but no enrolled Oxagen server was found in this machine's config"
 fi
 case "$harness" in
     codex | cursor)
         next="If the person asks about Oxagen, offer to set it up with the oxagen-setup skill first."
+        ;;
+    other)
+        next="If the person asks about Oxagen, offer to set it up with the oxagen-setup skill first, which names the step for this harness."
         ;;
     *)
         next="If the person asks about Oxagen or runs an /oxagen command, suggest /oxagen:setup first."

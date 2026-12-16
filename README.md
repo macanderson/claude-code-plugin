@@ -1,4 +1,4 @@
-# Oxagen plugin for Claude Code
+# Oxagen plugin for Claude Code and Codex
 
 Set up [Oxagen](https://oxagen.sh) from Claude Code, then work with it without leaving the terminal: see what waits on you, pick up work items, read and propose steering records, build cloud sandbox environments, and talk to stella, Oxagen's in-app agent.
 
@@ -23,18 +23,19 @@ Then run:
 
 ## Codex and Cursor
 
-The four skills also work in Codex and Cursor. The `/oxagen:` commands are for Claude Code only.
+The skills under `skills/` also work in Codex and Cursor. The `/oxagen:` commands are for Claude Code only.
 
-**Codex.** This repository is a Codex plugin too. Codex reads its manifest from `.codex-plugin/plugin.json`. Install it with:
+**Codex.** This repository is a Codex plugin too. Codex reads its manifest from `.codex-plugin/plugin.json`, the compatibility path rather than a root `plugin.json`, so that Claude Code keeps reading `.claude-plugin/plugin.json` untouched. Because the package ships a lifecycle hook, it is not eligible for the public plugin directory; it installs from this marketplace. Add the marketplace in your terminal:
 
 ```text
 codex plugin marketplace add macanderson/claude-code-plugin
-codex plugin add oxagen@oxagen
 ```
 
-Codex lists the skills as `oxagen:oxagen`, `oxagen:oxagen-setup`, `oxagen:steering-records` and `oxagen:sandbox-templates`. Ask Codex to set up Oxagen, and the `oxagen-setup` skill enrolls Codex with `oxagen agent enroll --harness codex`. Codex asks you to review and trust the plugin's SessionStart hook before it runs. The Codex manifest sets `commands` to an empty list, so Codex doesn't turn the Claude Code commands into skills.
+Then install the plugin from `/plugins` in a Codex session, or from the Plugins tab in the ChatGPT desktop app. Those are the documented install surfaces; `codex plugin` itself documents only the `marketplace` subcommands.
 
-**Cursor.** The Oxagen plugin for Cursor lives in [macanderson/cursor-plugin](https://github.com/macanderson/cursor-plugin). It has the same four skills and the same SessionStart check, plus two commands of its own: `/oxagen-enroll` and `/oxagen-doctor`. This repository is the source of the shared skills and hook. `CONTRIBUTING.md` says how to copy a change into the Cursor plugin.
+Codex lists the skills as `oxagen:oxagen`, `oxagen:oxagen-setup`, `oxagen:steering-records` and `oxagen:sandbox-templates`. Ask Codex to set up Oxagen, and the `oxagen-setup` skill enrolls Codex with `oxagen agent enroll --harness codex`. Codex asks you to review and trust the plugin's SessionStart hook before it runs. Codex finds skills under `skills/` alone, so the `/oxagen:` commands never reach it.
+
+**Cursor.** The Oxagen plugin for Cursor lives in [macanderson/cursor-plugin](https://github.com/macanderson/cursor-plugin), where the rewrite that gives it these skills is open and unmerged as #3. Once it lands, that plugin will carry the same skills and the same SessionStart check. This repository is the source of both, and `CONTRIBUTING.md` says how to copy a change into the Cursor plugin. Until #3 merges, what is installable from that repository is still the 0.x plugin, and `scripts/sync-cursor-plugin.sh` only runs against a checkout of #3.
 
 ## How it fits with enrollment
 
@@ -118,7 +119,7 @@ The skills name tools without a harness prefix. Where a step differs by harness,
   plugin.json         the plugin manifest
   marketplace.json    the marketplace listing
 commands/             one file per /oxagen: command
-skills/               the four skills above
+skills/               the skills above
 hooks/
   hooks.json          registers the SessionStart check
   session-start       prints a setup hint on a machine that is not enrolled
@@ -128,6 +129,7 @@ hooks/
   plugin.json         the Codex manifest
 scripts/
   sync-cursor-plugin.sh  copies the skills and the hook into cursor-plugin
+  check-manifests.sh     checks the three manifests still agree
 ```
 
 ## Upgrading from 0.x

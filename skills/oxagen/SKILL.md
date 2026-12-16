@@ -55,7 +55,7 @@ Some calls refuse every agent with `person_required`, such as deciding a tool-ca
 
 ## Claude Code commands
 
-These slash commands come with the Oxagen plugin for Claude Code. Codex and Cursor do not have them, so ask for the same thing in words there. The skills and Oxagen's tools do the work. The Oxagen plugin for Cursor adds two commands of its own: `/oxagen-enroll` and `/oxagen-doctor`.
+These slash commands come with the Oxagen plugin for Claude Code. Codex and Cursor do not have them, so ask for the same thing in words there. The skills and Oxagen's tools do the work.
 
 | Command | Use it to |
 |---|---|
