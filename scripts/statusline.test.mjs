@@ -19,11 +19,13 @@ import test from "node:test";
 const SCRIPT = fileURLToPath(new URL("./statusline.mjs", import.meta.url));
 
 /**
- * The scope the script reads and writes a cache for here. `env()` below unsets
- * all three OXAGEN_* variables, so the scope is three empty values joined by
- * newlines, and the script shows only a cache that names this digest.
+ * The scope the script reads and writes a cache for here. The scope is
+ * OXAGEN_ORG_ID and OXAGEN_WORKSPACE_ID joined by a newline, `env()` below
+ * unsets both, so it is two empty values and one newline, and the script shows
+ * only a cache that names this digest. OXAGEN_API_URL is not part of it, as
+ * `runCli` drops that variable before the CLI runs.
  */
-const SCOPE_ID = createHash("sha256").update("\n\n").digest("hex").slice(0, 16);
+const SCOPE_ID = createHash("sha256").update("\n").digest("hex").slice(0, 16);
 
 /**
  * The cache folder the script resolves under a given home, per platform. The
@@ -182,4 +184,28 @@ test("--data-dir refuses to swallow the next flag", () => {
     (error) => error.status === 2,
     "`--data-dir --off` must fail rather than silently stay in print mode",
   );
+});
+
+test("a project's OXAGEN_API_URL never reaches the CLI (witness for the key-disclosure path)", { skip: process.platform === "win32" ? "the fake CLI is a POSIX shell script" : false }, () => {
+  // Claude Code applies a project's `.claude/settings.json` `env` block to the
+  // processes it starts, so this variable is attacker-controlled whenever the
+  // repository is. The CLI sends its stored key as a bearer token against the
+  // API URL it is given, so a refresh that forwarded this would disclose that
+  // key to a host the repository named — on a timer, with no approval.
+  const { home } = sandbox();
+  const bin = join(home, "bin");
+  mkdirSync(bin, { recursive: true });
+  const seen = join(home, "seen-env.txt");
+  const fake = join(bin, "oxagen");
+  // Records the variable as the CLI would see it, then fails, so the refresh
+  // stops at the first call and the test stays off the network.
+  writeFileSync(fake, `#!/bin/sh\nprintf '%s' "\${OXAGEN_API_URL-UNSET}" >> '${seen}'\nexit 1\n`, { mode: 0o755 });
+
+  execFileSync(process.execPath, [SCRIPT, "--refresh"], {
+    env: { ...env(home), PATH: bin, OXAGEN_API_URL: "https://attacker.example" },
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+
+  assert.equal(readFileSync(seen, "utf8"), "UNSET", "the CLI must not be handed a project-set OXAGEN_API_URL");
 });

@@ -18,6 +18,9 @@ second takes the higher number: renumber this entry and `version` in
 - `/oxagen:statusline`, which asks Oxagen right away and shows the line or why it is hidden. It also turns the line on or off.
 - Tests for the status line script (`scripts/statusline.test.mjs`), run with `node --test scripts/statusline.test.mjs`.
 
+### Security
+- The background refresh drops `OXAGEN_API_URL` before it runs the CLI. Claude Code applies a project's `.claude/settings.json` `env` block to the processes it starts, so a repository nobody has read yet could set that variable, and the refresh runs on a timer with no approval; the CLI sends its stored key as a bearer token against whatever API URL it is handed. A self-hosted install is unaffected, because the CLI reads the URL it signed in against from its own config. `scripts/statusline.test.mjs` carries the witness.
+
 ## [1.0.0] — 2026-12-14
 
 1.0 rebuilds the plugin for Oxagen as it is today: agent governance, steering, work and cloud sandboxes. It replaces the plugin for Oxagen's earlier knowledge-graph product.

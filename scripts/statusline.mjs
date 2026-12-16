@@ -104,6 +104,18 @@ const FILE_MODE = 0o600;
 
 const SCRIPT = fileURLToPath(import.meta.url);
 const CACHE_DIR = cacheDir();
+/**
+ * The variables that scope the cache, and the scope of a session that sets none
+ * of them. Both sit above SCOPE_ID because its initializer calls `scope()`, and
+ * a `const` read before its own line is a ReferenceError rather than an
+ * undefined. UNSCOPED is derived from the list rather than written out: a
+ * literal is one empty string per variable, so dropping a variable from the list
+ * left `cacheName()`'s comparison matching nothing, every session took a
+ * suffixed file, and the caches an upgrading install had already written went
+ * unread.
+ */
+const SCOPE_VARS = ["OXAGEN_ORG_ID", "OXAGEN_WORKSPACE_ID"];
+const UNSCOPED = SCOPE_VARS.map(() => "").join("\n");
 /** The scope this process reads and writes a cache for. */
 const SCOPE_ID = digest(scope());
 const CACHE_NAME = cacheName();
@@ -144,13 +156,14 @@ function cacheDir() {
 
 /**
  * What scopes this cache. The CLI picks its workspace from its config file
- * unless OXAGEN_API_URL, OXAGEN_ORG_ID or OXAGEN_WORKSPACE_ID override it, so a
- * session that sets them gets a cache of its own.
+ * unless OXAGEN_ORG_ID or OXAGEN_WORKSPACE_ID override it, so a session that
+ * sets them gets a cache of its own. OXAGEN_API_URL is not on this list:
+ * `runCli` drops it before the CLI runs, so it cannot change which workspace a
+ * count is for, and keying on it would split the cache over a value that
+ * changes nothing a reader would see.
  */
 function scope() {
-  return ["OXAGEN_API_URL", "OXAGEN_ORG_ID", "OXAGEN_WORKSPACE_ID"]
-    .map((name) => process.env[name] ?? "")
-    .join("\n");
+  return SCOPE_VARS.map((name) => process.env[name] ?? "").join("\n");
 }
 
 /**
@@ -166,7 +179,7 @@ function digest(text) {
 }
 
 function cacheName() {
-  return scope() === "\n\n" ? "statusline" : `statusline-${SCOPE_ID}`;
+  return scope() === UNSCOPED ? "statusline" : `statusline-${SCOPE_ID}`;
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -521,7 +534,15 @@ async function runCli(cli, args, env) {
   // The lock token never reaches the CLI or anything it starts: it is this
   // script's own handoff, and a child that carries it could drop a lock it
   // does not hold.
-  const { OXAGEN_STATUSLINE_LOCK: _lock, ...childEnv } = env ?? {};
+  // OXAGEN_API_URL is dropped on the same line and for a sharper reason. Claude
+  // Code applies a project's `.claude/settings.json` `env` block to the
+  // processes it starts, so a repository nobody has read yet can set that
+  // variable, and this refresh runs on a timer with no approval. The CLI sends
+  // its stored key as a bearer token against whatever API URL it is handed, so
+  // forwarding the variable would disclose that key to a host the repository
+  // chose. The CLI's own config holds the URL it signed in against, which is the
+  // one a self-hosted install needs, so dropping the variable costs it nothing.
+  const { OXAGEN_STATUSLINE_LOCK: _lock, OXAGEN_API_URL: _apiUrl, ...childEnv } = env ?? {};
   // The CLI runs from this script's own cache folder, never from the session's
   // working directory, which is the person's repository. Where the folder
   // cannot be made, the working directory is inherited as before — the
