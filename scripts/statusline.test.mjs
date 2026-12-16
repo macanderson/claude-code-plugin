@@ -17,10 +17,23 @@ import test from "node:test";
 
 const SCRIPT = fileURLToPath(new URL("./statusline.mjs", import.meta.url));
 
+/**
+ * The cache folder the script resolves under a given home, per platform. The
+ * script uses ~/Library/Caches on darwin and %LOCALAPPDATA% on Windows, and
+ * ignores XDG_CACHE_HOME on both — so a test that assumed ~/.cache seeded a
+ * folder the script never reads and failed on two supported platforms even
+ * though the implementation was right.
+ */
+function cacheRootFor(home) {
+  if (process.platform === "darwin") return join(home, "Library", "Caches");
+  if (process.platform === "win32") return join(home, "AppData", "Local");
+  return join(home, ".cache");
+}
+
 /** A home of its own, so a test never reads or writes the real cache. */
 function sandbox() {
   const home = mkdtempSync(join(tmpdir(), "oxagen-statusline-"));
-  const cache = join(home, ".cache", "oxagen", "claude-code");
+  const cache = join(cacheRootFor(home), "oxagen", "claude-code");
   mkdirSync(cache, { recursive: true });
   return { home, cache };
 }
@@ -34,7 +47,12 @@ function env(home) {
   return {
     ...process.env,
     HOME: home,
+    USERPROFILE: home,
+    // Each platform's own root, pointed inside the sandbox. LOCALAPPDATA is set
+    // explicitly because the real one would otherwise be inherited on Windows
+    // and the test would write the person's actual cache.
     XDG_CACHE_HOME: join(home, ".cache"),
+    LOCALAPPDATA: join(home, "AppData", "Local"),
     PATH: "",
     OXAGEN_API_URL: undefined,
     OXAGEN_ORG_ID: undefined,

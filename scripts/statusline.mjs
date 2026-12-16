@@ -362,8 +362,10 @@ function removeDeadLock(seen) {
     return error?.code === "ENOENT";
   }
   let isSame = false;
+  let movedRaw;
   try {
-    isSame = readFileSync(moved, "utf8") === seen.raw && statSync(moved).mtimeMs === seen.mtimeMs;
+    movedRaw = readFileSync(moved, "utf8");
+    isSame = movedRaw === seen.raw && statSync(moved).mtimeMs === seen.mtimeMs;
   } catch {}
   if (!isSame) {
     // Another process made a new lock while this one was moved aside, and the
@@ -381,11 +383,17 @@ function removeDeadLock(seen) {
     } catch (error) {
       isRelinked = error?.code === "EEXIST";
     }
-    if (!isRelinked) {
+    if (!isRelinked && movedRaw !== undefined) {
       try {
         const fd = openSync(LOCK_FILE, "wx", FILE_MODE);
         try {
-          writeSync(fd, seen.raw);
+          // The bytes of `moved`, not `seen.raw`. On this branch `moved` holds
+          // the lock another refresh made while this one was moving the dead
+          // lock aside, and `seen.raw` is the DEAD lock. Writing `seen.raw`
+          // back put a dead token at LOCK_FILE and dropped the live refresh's
+          // ownership, so that refresh could not save its answer and the next
+          // caller took the lock from under it.
+          writeSync(fd, movedRaw);
         } finally {
           closeSync(fd);
         }
@@ -570,6 +578,17 @@ function endTree(child, spawn) {
     // Node has already reaped a child that exited, so its PID is free for the
     // OS to hand out again. Killing a group by that number could reach an
     // unrelated process, so an exited child is answered before any kill.
+    //
+    // What that gives up, stated rather than hidden behind the guard: where the
+    // CLI exits while a descendant still holds its stdout or stderr pipe, this
+    // returns true and nothing kills the descendant — `close` never fires, the
+    // caller times out, and the descendant runs on. The alternative is worse.
+    // Signalling a process group by a reaped leader's PID can reach whatever
+    // the OS handed that number to next, and this script runs on the person's
+    // own machine. So the descendant is left and the pipes are destroyed by the
+    // caller, which at least stops it holding this process open. A real fix
+    // needs the group held open until the kill — a pidfd on Linux, a job object
+    // on Windows — which is more than a status line should carry.
     const hasExited = child.exitCode !== null || child.signalCode !== null;
     if (hasExited) {
       oneEnded();
