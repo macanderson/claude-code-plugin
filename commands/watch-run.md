@@ -16,15 +16,19 @@ The watch only reads. Never launch, resume, steer or stop a run here, and never 
    - Otherwise, watch the newest run that `/oxagen:sandbox-run` or `/oxagen:handoff` started in this session. Its sandbox ID is in the `launch_sandbox_run` answer.
    - With neither, run `oxagen sandbox list --json --workspace-slug <workspace>`. Show the runs that are queued, creating or running, newest first, and ask which one to watch.
 3. **Read the run once.** Call `get_sandbox_run` with its ID. When Oxagen's tools are missing, run `oxagen sandbox show <run> --json --workspace-slug <workspace>` instead. If the run is not queued, creating or running, or it already waits on its model accounts, skip the watch and report it as step 6 says.
-4. **Start the watch.** Run `date +%s` and add 14400 to it. That is the deadline, 4 hours from now. Start this command with the Bash tool, with `run_in_background: true` and `timeout: 14400000`:
+4. **Start the watch.** Run `date +%s` and add 14400 to it. That is the deadline, 4 hours from now. Start this command with the Bash tool, with `run_in_background: true` and `timeout: 7200000`:
 
    ```bash
    bash "${CLAUDE_PLUGIN_ROOT}/scripts/watch-run" <run> --workspace-slug <workspace> --until <deadline>
    ```
 
-   Tell the person in one line which run you are watching, and that you will say when it needs them, when it ends, or after 4 hours. Then end your turn. While it runs, do not read its output, sleep, or start a monitor. The wait is free only while this session does nothing.
-5. **Wake.** When the command exits, read its one line. It starts with `oxagen-watch outcome=<outcome>`, and the rest is the run's fields as `key=value` pairs.
-   - If the command printed no line because Claude Code stopped it at its time limit for background commands, and the deadline has not passed, start it again with the same `--until`. Then end your turn. Only a session that runs unattended has that limit, at most 2 hours.
+   The Bash tool's own ceiling for a background command is 7200000 ms, so asking for more is refused or clamped. The deadline is not that number: `--until` carries the full 4 hours, and step 5 starts the watch again when the tool stops it first. The script needs `bash`, which Claude Code's Bash tool needs too, so it runs wherever that tool runs, Git for Windows' bash included. Nobody has run this on Windows yet.
+
+   Tell the person in one line which run you are watching, the deadline as Unix seconds, and that you will say when it needs them, when it ends, or after 4 hours. Write the deadline down in that line: step 5 reads it back from there, which a later turn can still do after a compaction. Then end your turn. While it runs, do not read its output, sleep, or start a monitor. The wait is free only while this session does nothing.
+5. **Wake.** When the command exits, read its one line. It starts with `oxagen-watch outcome=<outcome>`, and the rest is the run's fields as `key=value` pairs. `questions=unread` or `approvals=unread` means those lists could not be read while the state read kept working: say so, because a question or an approval may be waiting that the watch could not see.
+   - Every line the script prints carries `until=<unix seconds>`. Take the deadline from there, or from the line you wrote in step 4.
+   - If the command printed no line **and exited 0**, Claude Code stopped it at its time limit for a background command. If the deadline has not passed, start it again with the same `--until`, and end your turn. Do this at most twice. On the third time, say the watch keeps being stopped, give the run's state, and let the person decide.
+   - If the command printed no line **and exited non-zero**, it crashed: the script prints a line on every exit it controls. Say so, give the exit code, and do not start it again.
    - If the person stopped the command, say the watch stopped, and stop there.
    - Otherwise, call `get_sandbox_run` to read the run as it is now, and go on to step 6.
 6. **Report.** Say what the run needs, by outcome:
@@ -32,9 +36,9 @@ The watch only reads. Never launch, resume, steer or stop a run here, and never 
    | Outcome | What to tell the person |
    |---|---|
    | `question` | Call `list_interjections` with the run ID and `open: true`. Show each question as the agent wrote it, with its ID and when it expires. Tell the person to answer with `/oxagen:answer <question id>`. |
-   | `approval` | Call `list_approvals` with the run ID. Show each pending tool call: the tool, what it would act on, and when it expires. Give the Run page link, where the person approves or denies it. |
-   | `accounts` | Read `accountWait.state`. For `waiting`, give the time the next account is free in the person's time zone, and say the run continues by itself then. For `repair`, name the accounts and point to `oxagen credentials check <credential>`. For `exhausted`, say the run used all six retry rounds and failed. |
-   | `paused` | Say why, from `waitingOn`, and how it resumes. `idle` and `operator` resume with **Resume run** on the Run page or `oxagen sandbox resume <run> --workspace-slug <workspace>`. `room` and `charge_retrying` resume by themselves. `budget` resumes when an org Owner raises the person's sandbox budget or the month turns. `wallet_needs_top_up` resumes once the wallet covers 10 minutes, and ends after 48 hours. |
+   | `approval` | Call `list_approvals` with the run ID. Show only the tool calls still waiting on a person: the tool, what it would act on, and when it expires. The call takes no pending filter, so read each item's own status and leave out the ones already approved or denied. If none is still waiting, say the approval was decided while you were woken. Give the Run page link, where the person approves or denies it. |
+   | `accounts` | Read `accountWait.state`. For `waiting`, give the time the next account is free in the person's time zone, and say the run continues by itself then. The watch wakes you for a `waiting` only when the run is paused on it or the wait outlasts the deadline, because a shorter one clears by itself. For `repair`, name the accounts and point to `oxagen credentials check <credential>`. For `exhausted`, say the run used every retry round Oxagen allows and failed. |
+   | `paused` | Say why, from `waitingOn`, and how it resumes. `idle` and `operator` resume with **Resume run** on the Run page or `oxagen sandbox resume <run> --workspace-slug <workspace>`. `room` and `charge_retrying` resume by themselves. `budget` resumes when an org Owner raises the person's sandbox budget or the month turns. `wallet_needs_top_up` resumes once the wallet covers 10 minutes, and ends after 48 hours. Any other value: give it, and say the command does not know it. |
    | `ended` | Say whether it stopped or failed, and why, from `endReason` and `refusal`. Suggest `/oxagen:run <run id>` for its report. |
    | `changed` | Say the run is in a state this command does not know, and give the state. |
    | `timeout` | Say the watch stopped after 4 hours and give the run's state now. Offer to watch again. |

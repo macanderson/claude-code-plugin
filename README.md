@@ -111,6 +111,7 @@ hooks/
   run-hook.cmd        runs the hook with bash on macOS, Linux and Windows
 scripts/
   watch-run           reads a sandbox run every 30 seconds for /oxagen:watch-run
+                      needs bash, as Claude Code's own Bash tool does
 ```
 
 ## Upgrading from 0.x

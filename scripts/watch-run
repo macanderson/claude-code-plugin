@@ -19,9 +19,18 @@
 #   timeout    the deadline passed, 4 hours after the start by default
 #   error      the run could not be read: a refusal, or 5 failed reads in a row
 #
+# Every network read is bounded: `sandbox show` by a watchdog in this script,
+# the `mcp call` reads by --timeout-ms. A read that does not answer counts as a
+# failed read, so a wedged socket can never hold the loop past the deadline.
+#
 # The line is key=value pairs, for the agent that started the watch:
 #
 #   oxagen-watch outcome=question sandbox=sbx_... run=tse_... state=running ...
+#
+# `until=` carries the deadline in Unix seconds, so the agent can start the
+# watch again with the same one after Claude Code stops it. `questions=unread`
+# or `approvals=unread` means those lists could not be read while the state
+# read kept working, which still catches every terminal outcome.
 #
 # Usage:
 #   watch-run <sbx_...|tse_...> [--workspace-slug <slug>] [--until <unix seconds>]
@@ -37,7 +46,19 @@ set -u
 
 INTERVAL=30
 DEFAULT_HOURS=4
-MAX_FAILURES=5
+# A failed state read blinds the watch, so five in a row end it. A failed list
+# read only hides questions and approvals while every terminal outcome still
+# arrives through the state read, so ending a four-hour watch for it would cost
+# a re-watch for nothing: that budget is larger and the line says what was
+# missed.
+MAX_READ_FAILURES=5
+MAX_CHECK_FAILURES=40
+# The state read's own bound, in seconds. `sandbox show` takes no --timeout-ms,
+# so run_bounded() below enforces it. stock macOS ships no timeout(1).
+READ_TIMEOUT=30
+# An approval pending now is still pending 30 seconds from now, so the two list
+# reads run every other cycle. That is two CLI starts a minute rather than four.
+MCP_EVERY=2
 
 run=""
 workspace="${OXAGEN_WORKSPACE:-}"
@@ -50,6 +71,7 @@ state="-"
 waiting_on="-"
 account_wait="-"
 accounts_free_at="-"
+accounts_free_secs="-"
 end_reason="-"
 resuming="no"
 questions="-"
@@ -61,9 +83,9 @@ finish() {
     local outcome="$1" now watched
     now=$(date +%s)
     watched=$(((now - start_at) / 60))
-    printf 'oxagen-watch outcome=%s sandbox=%s run=%s state=%s waitingOn=%s accountWait=%s accountsFreeAt=%s endReason=%s questions=%s approvals=%s watchedMinutes=%s' \
+    printf 'oxagen-watch outcome=%s sandbox=%s run=%s state=%s waitingOn=%s accountWait=%s accountsFreeAt=%s endReason=%s questions=%s approvals=%s watchedMinutes=%s until=%s' \
         "$outcome" "$sandbox_id" "$run_id" "$state" "$waiting_on" "$account_wait" \
-        "$accounts_free_at" "$end_reason" "$questions" "$approvals" "$watched"
+        "$accounts_free_at" "$end_reason" "$questions" "$approvals" "$watched" "${until_at:--}"
     if [ -n "$message" ]; then
         printf ' message="%s"' "$message"
     fi
@@ -78,9 +100,11 @@ refuse() {
 }
 
 # Reads JSON on stdin. Mode `run` prints the fields of `sandbox show --json`.
-# Mode `count` prints how many items an `mcp call` list answered. Mode
-# `error` prints the code and message of the CLI's JSON error line. Values
-# are cleaned to safe characters before the shell sees them.
+# Mode `count` prints how many items of an `mcp call` list are still waiting.
+# Mode `error` prints the code and message of the CLI's JSON error line. Mode
+# `text` prints the last non-empty line of whatever it was given, for a failure
+# that is not that line. Values are cleaned to safe characters before the shell
+# sees them.
 NODE_PARSE='
 const mode = process.argv[1];
 let text = "";
@@ -89,6 +113,19 @@ process.stdin.on("data", (d) => (text += d)).on("end", () => {
     v === null || v === undefined || v === ""
       ? "-"
       : String(v).replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 80);
+  // `text` takes whatever it was given, JSON or not: it is the mode for a
+  // failure the JSON parse would reject, so it answers before that parse.
+  if (mode === "text") {
+    const line =
+      text.split("\n").map((l) => l.trim()).filter((l) => l.length > 0).pop() || "";
+    process.stdout.write(
+      line
+        .replace(/"/g, String.fromCharCode(39))
+        .replace(/[\\\r\n\t]/g, " ")
+        .slice(0, 300) + "\n",
+    );
+    return;
+  }
   let json;
   try {
     json = JSON.parse(text.trim().split("\n").pop());
@@ -99,9 +136,15 @@ process.stdin.on("data", (d) => (text += d)).on("end", () => {
     const r = json && json.run;
     if (!r || typeof r.state !== "string") process.exit(3);
     const w = r.accountWait || null;
+    // nextEligibleAt goes out twice: as it came, for the report, and as Unix
+    // seconds, so the loop can compare it with the deadline without parsing a
+    // timestamp in bash.
+    const at = w && w.nextEligibleAt ? Date.parse(w.nextEligibleAt) : NaN;
     const fields = [
       r.sandboxId, r.runId, r.state, r.waitingOn,
-      w && w.state, w && w.nextEligibleAt, r.endReason,
+      w && w.state, w && w.nextEligibleAt,
+      Number.isFinite(at) ? String(Math.floor(at / 1000)) : null,
+      r.endReason,
       r.resuming === true ? "yes" : "no",
     ];
     process.stdout.write(fields.map(clean).join(" ") + "\n");
@@ -112,7 +155,17 @@ process.stdin.on("data", (d) => (text += d)).on("end", () => {
       try { body = JSON.parse(json.content[0].text); } catch { process.exit(3); }
     }
     if (!body || !Array.isArray(body.items)) process.exit(3);
-    process.stdout.write(String(body.items.length) + "\n");
+    // Count only what still waits on somebody. list_interjections is asked for
+    // open items; list_approvals takes no such filter here, so an item that
+    // carries a status is read rather than assumed. Without this, a run that
+    // was ever approved would wake the session on the first poll, every poll.
+    // An item with no status field is from a list already scoped to pending.
+    const waiting = (it) => {
+      const v = it && (it.status || it.state || it.decision || it.resolution);
+      if (typeof v !== "string") return true;
+      return /^(pending|open|waiting|requested|awaiting|unresolved)/i.test(v);
+    };
+    process.stdout.write(String(body.items.filter(waiting).length) + "\n");
   } else if (mode === "error") {
     const code = json && (json.code || (json.error && json.error.code));
     const said = json && (json.message || (json.error && json.error.message));
@@ -150,7 +203,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[[ "$run" =~ ^(sbx|tse)_[0-9a-z]+$ ]] ||
+[[ "$run" =~ ^(sbx|tse)_[A-Za-z0-9]{1,64}$ ]] ||
     refuse "Name the run by its sandbox ID (sbx_...) or its run ID (tse_...)."
 [ -n "$workspace" ] ||
     refuse "Name the run's workspace with --workspace-slug or OXAGEN_WORKSPACE."
@@ -171,7 +224,52 @@ case "$run" in
 esac
 
 err_file=$(mktemp "${TMPDIR:-/tmp}/oxagen-watch.XXXXXX") || refuse "Could not make a temporary file."
-trap 'rm -f "$err_file"' EXIT
+out_file=$(mktemp "${TMPDIR:-/tmp}/oxagen-watch.XXXXXX") || refuse "Could not make a temporary file."
+# EXIT alone leaks both files when Claude Code kills the background command at
+# its time limit, which is the ordinary end of a long watch.
+trap 'rm -f "$err_file" "$out_file"' EXIT INT TERM
+
+# Runs a command with a wall-clock bound and returns 124 when it passes.
+# `oxagen sandbox show` takes no --timeout-ms, and stock macOS ships no
+# timeout(1), so the bound is a watchdog here. Keeps bash 3.2 compatibility:
+# no `wait -n`, no arrays. stdout goes to $out_file, stderr to $err_file.
+run_bounded() {
+    local limit="$1" pid waited status
+    shift
+    : >"$out_file"
+    : >"$err_file"
+    "$@" >"$out_file" 2>"$err_file" &
+    pid=$!
+    waited=0
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$waited" -ge "$limit" ]; then
+            kill -TERM "$pid" 2>/dev/null
+            sleep 2
+            kill -KILL "$pid" 2>/dev/null
+            wait "$pid" 2>/dev/null
+            return 124
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    wait "$pid"
+    status=$?
+    return $status
+}
+
+# The last thing the failing read said, however it failed, so the person never
+# reads "Last error: none". Takes the CLI's JSON error line when there is one,
+# then stderr, then the answer whose shape the parser rejected.
+last_words() {
+    local said=""
+    if [ -s "$err_file" ]; then
+        said=$(node -e "$NODE_PARSE" text <"$err_file" 2>/dev/null)
+    fi
+    if [ -z "$said" ] && [ -s "$out_file" ]; then
+        said=$(node -e "$NODE_PARSE" text <"$out_file" 2>/dev/null)
+    fi
+    printf '%s' "$said"
+}
 
 # How many items one MCP list tool answers for the run, or a failed status.
 count_items() {
@@ -182,6 +280,7 @@ count_items() {
 
 read_failures=0
 check_failures=0
+cycle=0
 
 while :; do
     now=$(date +%s)
@@ -189,10 +288,15 @@ while :; do
         finish timeout
     fi
 
-    if out=$(oxagen sandbox show "$run" --json --workspace-slug "$workspace" 2>"$err_file") &&
-        fields=$(printf '%s' "$out" | node -e "$NODE_PARSE" run); then
+    read_status=0
+    run_bounded "$READ_TIMEOUT" oxagen sandbox show "$run" --json --workspace-slug "$workspace" ||
+        read_status=$?
+
+    if [ "$read_status" -eq 0 ] &&
+        fields=$(node -e "$NODE_PARSE" run <"$out_file"); then
         read_failures=0
-        read -r sandbox_id run_id state waiting_on account_wait accounts_free_at end_reason resuming <<<"$fields"
+        read -r sandbox_id run_id state waiting_on account_wait accounts_free_at \
+            accounts_free_secs end_reason resuming <<<"$fields"
 
         case "$state" in
             stopped | failed)
@@ -216,30 +320,50 @@ while :; do
         esac
 
         case "$account_wait" in
-            waiting | repair | exhausted) finish accounts ;;
+            repair | exhausted) finish accounts ;;
+            waiting)
+                # A wait that clears before the deadline resolves by itself and
+                # the sandbox keeps running, so waking the person costs a model
+                # turn to tell them nothing is needed and asks them to re-watch.
+                # Wake only when the run is paused on it, when the wait outlasts
+                # the deadline, or when its end could not be read.
+                if [ "$state" = "paused" ] ||
+                    [ "$accounts_free_secs" = "-" ] ||
+                    [ "$accounts_free_secs" -ge "$until_at" ]; then
+                    finish accounts
+                fi
+                ;;
         esac
 
-        if [ "$run_id" != "-" ] && [ "$state" != "paused" ]; then
+        cycle=$((cycle + 1))
+        if [ "$run_id" != "-" ] && [ "$state" != "paused" ] &&
+            [ $((cycle % MCP_EVERY)) -eq 1 ]; then
             if questions=$(count_items list_interjections "{\"runId\":\"$run_id\",\"open\":true,\"limit\":100}") &&
                 approvals=$(count_items list_approvals "{\"runId\":\"$run_id\",\"limit\":100}"); then
                 check_failures=0
                 [ "$questions" -gt 0 ] && finish question
                 [ "$approvals" -gt 0 ] && finish approval
             else
-                questions="-"
-                approvals="-"
+                # The state read still catches every terminal outcome, so these
+                # failures only mean the lists are unread. Say that rather than
+                # ending the watch on the state read's budget.
+                questions="unread"
+                approvals="unread"
                 check_failures=$((check_failures + 1))
-                if [ "$check_failures" -ge "$MAX_FAILURES" ]; then
-                    message="Could not read the run's questions and approvals $MAX_FAILURES times in a row with oxagen mcp call."
+                if [ "$check_failures" -ge "$MAX_CHECK_FAILURES" ]; then
+                    message="Could not read the run's questions and approvals $MAX_CHECK_FAILURES times in a row with oxagen mcp call. $(last_words)"
                     finish error
                 fi
             fi
         fi
     else
         read_failures=$((read_failures + 1))
-        said=$(node -e "$NODE_PARSE" error <"$err_file" 2>/dev/null) || said="- "
-        code=${said%% *}
-        words=${said#* }
+        code="-"
+        words=""
+        if said=$(node -e "$NODE_PARSE" error <"$err_file" 2>/dev/null); then
+            code=${said%% *}
+            words=${said#* }
+        fi
         # The CLI marks a failure it could not name as "api". Any other code
         # is a refusal, such as an unknown run or a key for another
         # workspace, and asking again gets the same answer.
@@ -247,8 +371,17 @@ while :; do
             message="oxagen sandbox show refused ($code): $words"
             finish error
         fi
-        if [ "$read_failures" -ge "$MAX_FAILURES" ]; then
-            message="oxagen sandbox show failed, or gave an answer this script could not read, $MAX_FAILURES times in a row. Last error: ${words:-none}"
+        # Everything else lands here: an older CLI with no `show` subcommand
+        # and a plain-text usage error, a crash, the read passing its bound, or
+        # a read that worked whose JSON shape the parser rejected, where stderr
+        # is empty and the answer itself is the only evidence. Each one used to
+        # reach the person as "Last error: none".
+        if [ "$read_status" -eq 124 ]; then
+            words="the read did not answer within ${READ_TIMEOUT}s"
+        fi
+        [ -n "$words" ] || words=$(last_words)
+        if [ "$read_failures" -ge "$MAX_READ_FAILURES" ]; then
+            message="oxagen sandbox show failed, or gave an answer this script could not read, $MAX_READ_FAILURES times in a row. Last error: ${words:-none, and it said nothing}"
             finish error
         fi
     fi
