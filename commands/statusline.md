@@ -1,7 +1,7 @@
 ---
 description: "Show the status line that counts what waits on you in Oxagen, or turn it on or off."
 argument-hint: "[on | off]"
-allowed-tools: Bash(node:*), Bash(oxagen attention:*), Bash(oxagen workspace current:*), Bash(claude --version)
+allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --off), Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --on), Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --check), Bash(oxagen attention:*), Bash(oxagen workspace current:*), Bash(claude --version)
 ---
 
 # /oxagen:statusline
@@ -17,7 +17,7 @@ Argument: `$ARGUMENTS`.
 Run:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --off --data-dir "${CLAUDE_PLUGIN_DATA}"
+node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --off
 ```
 
 Tell the person the line leaves every session within 15 seconds, and that `/oxagen:statusline on` brings it back.
@@ -27,7 +27,7 @@ Tell the person the line leaves every session within 15 seconds, and that `/oxag
 Run:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --on --data-dir "${CLAUDE_PLUGIN_DATA}"
+node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --on
 ```
 
 Then do what the no-argument case does: it asks Oxagen, so the line shows in every session within 15 seconds, and the person learns whether it will show.
@@ -37,7 +37,7 @@ Then do what the no-argument case does: it asks Oxagen, so the line shows in eve
 Run:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --check --data-dir "${CLAUDE_PLUGIN_DATA}"
+node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --check
 ```
 
 It asks Oxagen now, in the foreground, and prints JSON with `enabled`, `line`, `reason`, `checkedAt` and `okAt`. It runs two `oxagen` commands with 5 seconds each, and it may first wait up to 20 seconds for a refresh that is already running, so it can take about 30 seconds. `line` is what the status line shows now. `checkedAt` is when the plugin last asked Oxagen, and `okAt` is when Oxagen last answered. Report one of these:
@@ -51,22 +51,24 @@ It asks Oxagen now, in the foreground, and prints JSON with `enabled`, `line`, `
 | `reason` | Why the line is hidden | What to do |
 |---|---|---|
 | `no-cli` | The `oxagen` CLI is not on this machine's PATH | Run `/oxagen:setup` |
-| `no-workspace` | The CLI has no workspace picked | Run `/oxagen:workspace` |
+| `no-workspace` | The CLI answered, but named no workspace this command recognises | Run `/oxagen:workspace` |
+| `workspace-failed` | `oxagen workspace current` failed or printed no JSON, which is how a signed-out machine answers | Run `oxagen login`, then `/oxagen:statusline` again |
 | `not-enrolled` | This machine is not enrolled in the active workspace | Run `oxagen workspace current` and show what it prints. Then suggest `/oxagen:setup` to enroll, or `/oxagen:workspace` to switch to a workspace this machine reports to |
 | `attention-failed` | `oxagen attention` failed | Run `oxagen attention` and show the error it prints. It often means the person must sign in again with `oxagen login`, or that the CLI's key belongs to another workspace |
 | `timeout` | Oxagen took longer than 5 seconds to answer, and the plugin has no count from the last 10 minutes for this workspace | Try again in a minute |
 | `too-much-output` | An `oxagen` command printed more than 16 MB | Run `/oxagen:doctor` |
 | `not-checked` | The plugin has not asked Oxagen yet | Run `/oxagen:statusline` again |
+| (no JSON at all) | `node` is not on this machine. The line needs it, and an npm install of the CLI brings it; a standalone binary or a Homebrew formula may not | Install Node.js, or run the CLI from npm |
 | `busy` | Another refresh still ran after 20 seconds | Try again in a minute |
 | `not-saved` | The plugin could not write its cache folder: `~/Library/Caches/oxagen/claude-code` on macOS, `$XDG_CACHE_HOME/oxagen/claude-code` or `~/.cache/oxagen/claude-code` on Linux, and `%LOCALAPPDATA%\oxagen\claude-code` on Windows | Check that the folder exists and the person can write to it, then try again |
 
 If `line` has text but the person does not see it, check these in order:
 
-1. The line needs Claude Code 2.1.287 or later, in a terminal. Run `claude --version`. The Desktop app and the VS Code extension do not draw it.
+1. The line needs Claude Code 2.1.287 or later, in a terminal. Run `claude --version`. The Desktop app and the VS Code extension do not draw it. An older client ignores the `modules` key in `hooks/hooks.json` and keeps running the SessionStart hook beside it, so nothing else in the plugin is lost — confirm this against the client the person is on before telling them so.
 2. The plugin must be enabled and its mod loaded. `/plugin` shows a line under its tabs such as `1 mod active · oxagen`.
 3. `"disableAllHooks": true` in a settings file stops every mod, so the line does not show. An organization can also allow only its own mods.
 4. Their own status line may already fill every row Claude Code allows. The plugin never cuts their rows to make room, so it adds nothing then.
 
-The status line can take up to a minute to catch a change, such as signing out or switching workspaces. `/oxagen:statusline` catches it at once.
+The status line can take up to two minutes to catch a change, such as signing out or switching workspaces: the cache goes stale, a poll notices, two `oxagen` commands run, and the next poll reads the new cache. `/oxagen:statusline` catches it at once.
 
 Show only what the script and the CLI print. Never print a token or a key.

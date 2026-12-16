@@ -22,8 +22,6 @@ const FIRST_RETRY_MS = 3_000;
 
 /** The line to add, or an empty string to add nothing. */
 let line = "";
-/** The plugin's data folder, which keeps the person's on or off choice. */
-let dataDir = "";
 /** The `padding` of the person's `statusLine` setting, in columns on each side. */
 let padding = 0;
 /** The timer that reads the line, kept so a second session.start replaces it. */
@@ -35,22 +33,19 @@ async function readLine($) {
   if (isReading) return;
   isReading = true;
   try {
-    // The script reads the on or off choice from the plugin's data folder.
-    // Without the folder the mod cannot tell whether the person turned the
-    // line off, so it shows nothing.
-    if (!dataDir) dataDir = (await $.process.hookEnv()).CLAUDE_PLUGIN_DATA ?? "";
-    if (!dataDir) {
-      setLine($, "");
-      return;
-    }
+    // No --data-dir and no hookEnv() call: the script keeps the on-or-off
+    // choice beside its cache, which it resolves on every platform by itself.
+    // Passing the plugin's data folder made an unset CLAUDE_PLUGIN_DATA
+    // disable the line for good here while /oxagen:statusline reported `ok`,
+    // and the two files read a missing folder opposite ways.
     padding = await readPadding($);
     const { exitCode, stdout } = await $.process.run(
-      ["node", `${$.plugin.root}/scripts/statusline.mjs`, "--data-dir", dataDir],
+      ["node", `${$.plugin.root}/scripts/statusline.mjs`],
       { timeoutMs: SCRIPT_TIMEOUT_MS },
     );
     setLine($, exitCode === 0 ? (stdout.split(/\r?\n/)[0] ?? "").trim() : "");
   } catch {
-    // No data folder, node is missing, or the script ran too long.
+    // node is missing, or the script ran too long.
     setLine($, "");
   } finally {
     isReading = false;
@@ -88,15 +83,24 @@ function setLine($, next) {
  */
 function withOxagen(theirs, ours, columns, maxRows, padding = 0) {
   const rowLimit = typeof maxRows === "number" ? maxRows : 1;
-  if (!theirs) return rowLimit >= 1 ? ours : undefined;
+  // `text` is `string | null`, and a command that emits a trailing newline or a
+  // padding row is ordinary. Anything with no visible character is treated as
+  // no status line at all: joining onto it produced " · oxagen …", a leading
+  // separator on a row the person never wrote.
+  if (typeof theirs !== "string" || !theirs.trim()) {
+    return rowLimit >= 1 ? ours : undefined;
+  }
   // Their own command already prints Oxagen's line.
   if (theirs.includes(ours)) return undefined;
   const rows = theirs.replace(/\n+$/, "").split("\n");
-  const joined = `${rows[rows.length - 1]} · ${ours}`;
+  // Join onto the last row that has something on it, not onto a blank one.
+  let last = rows.length - 1;
+  while (last > 0 && !rows[last].trim()) last -= 1;
+  const joined = rows[last].trim() ? `${rows[last]} · ${ours}` : ours;
   const room = typeof columns === "number" ? columns - 4 - 2 * padding : 0;
   if (rows.length <= rowLimit && width(joined) <= room) {
-    rows[rows.length - 1] = joined;
-    return rows.join("\n");
+    rows[last] = joined;
+    return rows.slice(0, last + 1).join("\n");
   }
   if (rows.length < rowLimit) {
     rows.push(ours);
@@ -132,7 +136,15 @@ export function register(on) {
   });
 
   on("ui.render", { component: "StatusLine" }, ($, e, next) => {
-    const text = line ? withOxagen(e.props.text, line, e.props.columns, e.props.maxRows, padding) : undefined;
-    return text === undefined ? next(e) : next({ ...e, props: { ...e.props, text } });
+    // This runs on every frame and is the only entry point the rest of the mod
+    // does not already wrap, so a throw here would break the person's own
+    // status line rather than hide Oxagen's.
+    try {
+      const text = line
+        ? withOxagen(e.props?.text, line, e.props?.columns, e.props?.maxRows, padding)
+        : undefined;
+      if (text !== undefined) return next({ ...e, props: { ...e.props, text } });
+    } catch {}
+    return next(e);
   });
 }

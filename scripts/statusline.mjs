@@ -41,6 +41,7 @@ import {
   linkSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
@@ -89,15 +90,19 @@ let lockToken = Math.random().toString(36).slice(2, 12) + Math.random().toString
 
 /** The person's cache folder for this script, on each platform. */
 function cacheDir() {
+  // Every candidate is checked for absoluteness, not only XDG_CACHE_HOME: a
+  // relative one would put the cache and the lock inside whatever folder the
+  // session happens to be in, which is usually the person's repository.
   const home = homedir();
+  const absolute = (path, fallback) => (path && isAbsolute(path) ? path : fallback);
+  const under = absolute(home, process.cwd());
   let base;
   if (process.platform === "darwin") {
-    base = join(home, "Library", "Caches");
+    base = join(under, "Library", "Caches");
   } else if (IS_WINDOWS) {
-    base = process.env.LOCALAPPDATA || join(home, "AppData", "Local");
+    base = absolute(process.env.LOCALAPPDATA, join(under, "AppData", "Local"));
   } else {
-    const xdg = process.env.XDG_CACHE_HOME;
-    base = xdg && isAbsolute(xdg) ? xdg : join(home, ".cache");
+    base = absolute(process.env.XDG_CACHE_HOME, join(under, ".cache"));
   }
   return join(base, "oxagen", "claude-code");
 }
@@ -156,7 +161,14 @@ async function writeWhole(file, body) {
 // The on or off choice.
 
 function choiceFile(dataDir) {
-  return dataDir ? join(dataDir, "statusline.json") : undefined;
+  // The choice sits in the cache folder, which this script resolves on darwin,
+  // Windows and XDG without help. The plugin's data folder was authoritative
+  // and reached this script only through `--data-dir`: where
+  // `CLAUDE_PLUGIN_DATA` was unset, the mod read a missing folder as off and
+  // hid the line for good with no reason code, while `/oxagen:statusline off`
+  // exited 2 and could not be used to turn it back on. `--data-dir` stays as
+  // an override, for a person who keeps the choice somewhere of their own.
+  return join(dataDir || CACHE_DIR, "statusline.json");
 }
 
 /**
@@ -166,7 +178,6 @@ function choiceFile(dataDir) {
  */
 function isOn(dataDir) {
   const file = choiceFile(dataDir);
-  if (!file) return true;
   try {
     return JSON.parse(readFileSync(file, "utf8"))?.enabled === true;
   } catch (error) {
@@ -176,10 +187,6 @@ function isOn(dataDir) {
 
 async function setOn(dataDir, enabled) {
   const file = choiceFile(dataDir);
-  if (!file) {
-    process.stderr.write("No data folder is known. Pass --data-dir with the plugin's data folder.\n");
-    process.exit(2);
-  }
   if (!(await writeWhole(file, `${JSON.stringify({ enabled })}\n`))) {
     process.stderr.write(`Could not save the choice in ${file}. Check that the folder can be written, then try again.\n`);
     process.exit(1);
@@ -314,15 +321,47 @@ function removeDeadLock(seen) {
     isSame = readFileSync(moved, "utf8") === seen.raw && statSync(moved).mtimeMs === seen.mtimeMs;
   } catch {}
   if (!isSame) {
+    // Another process made a new lock while this one was moved aside, so put
+    // the moved file back. A link fails if a lock exists again, so it never
+    // replaces one. On a filesystem with no hard links the link throws and the
+    // moved file is left in place rather than deleted, because deleting it
+    // would drop a lock this process does not own.
+    let isRelinked = false;
     try {
-      // A link fails if a lock exists again, so it never replaces one.
       linkSync(moved, LOCK_FILE);
-    } catch {}
+      isRelinked = true;
+    } catch (error) {
+      isRelinked = error?.code === "EEXIST";
+    }
+    if (!isRelinked) return false;
   }
   try {
     unlinkSync(moved);
   } catch {}
   return isSame;
+}
+
+/**
+ * Deletes this script's leftovers in the cache folder: a `.tmp` from a write
+ * that was interrupted, and a `.dead` from a lock sweep that did not finish.
+ * Nothing else cleans them, and each one is a file per occurrence. Only files
+ * older than ABANDONED_LOCK_MS go, so a live write is never touched.
+ */
+function sweepCache(now = Date.now()) {
+  let names;
+  try {
+    names = readdirSync(CACHE_DIR);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith(CACHE_NAME) || !/\.(tmp|dead)$/.test(name)) continue;
+    const path = join(CACHE_DIR, name);
+    try {
+      if (now - statSync(path).mtimeMs < ABANDONED_LOCK_MS) continue;
+      unlinkSync(path);
+    } catch {}
+  }
 }
 
 /** Takes the lock, or returns false when another refresh holds it. */
@@ -386,9 +425,15 @@ async function runCli(args, env) {
     // script can end it and every process it started.
     let child;
     try {
+      // stdin is closed, not inherited: a CLI that reads stdin would otherwise
+      // block until CLI_TIMEOUT_MS, so every refresh burned the full five
+      // seconds and a signed-out machine reported `timeout` instead of hiding
+      // the line — which kept the last good count alive for ten more minutes,
+      // showing a number that was no longer true.
+      const stdio = ["ignore", "pipe", "pipe"];
       child = IS_WINDOWS
-        ? spawn(["oxagen", ...args].join(" "), { env, shell: true, windowsHide: true })
-        : spawn("oxagen", args, { env, detached: true });
+        ? spawn(["oxagen", ...args].join(" "), { env, shell: true, windowsHide: true, stdio })
+        : spawn("oxagen", args, { env, detached: true, stdio });
     } catch {
       resolve({ ok: false });
       return;
@@ -457,8 +502,16 @@ function endTree(child, spawn) {
       if (waitingFor === 0) finish(true);
     };
     const wait = setTimeout(() => finish(false), KILL_WAIT_MS);
-    if (child.exitCode !== null || child.signalCode !== null) oneEnded();
-    else child.once("exit", oneEnded);
+    // Node has already reaped a child that exited, so its PID is free for the
+    // OS to hand out again. Killing a group by that number could reach an
+    // unrelated process, so an exited child is answered before any kill.
+    const hasExited = child.exitCode !== null || child.signalCode !== null;
+    if (hasExited) {
+      oneEnded();
+      finish(true);
+      return;
+    }
+    child.once("exit", oneEnded);
     if (IS_WINDOWS) {
       // cmd.exe runs oxagen.cmd, which runs node. taskkill /T ends the whole
       // tree, and ends it before it exits, so wait for taskkill too.
@@ -513,8 +566,12 @@ async function fetchLine(previous) {
   if (current.missing) return hidden("no-cli");
   if (current.timedOut) return hidden("timeout");
   if (current.overflow) return hidden("too-much-output");
+  // A signed-out machine is how `workspace current` fails, so a non-zero exit
+  // or a non-JSON answer is its own reason. Folding it into `no-workspace`
+  // told the person to pick a workspace when what they need is to sign in.
+  if (!current.ok) return hidden("workspace-failed");
   const workspace = current.json?.workspace;
-  if (!current.ok || typeof workspace !== "string" || !WORKSPACE.test(workspace)) return hidden("no-workspace");
+  if (typeof workspace !== "string" || !WORKSPACE.test(workspace)) return hidden("no-workspace");
   if (current.json.connected !== true) return hidden("not-enrolled", workspace);
 
   // Name the workspace, so the count is for the workspace the line names even
@@ -548,6 +605,9 @@ async function fetchLine(previous) {
  * `isHanded` means the process that started this one took the lock for it.
  */
 async function refresh({ since, isHanded = false } = {}) {
+  // The refresh is the one mode that already runs detached, so the sweep costs
+  // the status line's own read nothing.
+  sweepCache();
   if (isHanded) {
     if (!holdsLock()) return "busy";
     setLockOwner(process.pid);
@@ -645,12 +705,16 @@ async function main(argv) {
   let handedToken;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    // --data-dir overrides where the on-or-off choice is kept; without it the
+    // choice sits beside the cache. --lock is internal: startRefresh() passes
+    // the token of the lock it already took to the process it starts, so that
+    // process refreshes under the caller's lock instead of taking a new one.
     if (arg === "--data-dir") dataDir = argv[++i] || undefined;
     else if (arg === "--lock") handedToken = argv[++i];
     else if (["--refresh", "--check", "--on", "--off"].includes(arg)) mode = arg.slice(2);
     else {
       process.stderr.write(
-        `Unknown argument: ${arg}\nUsage: statusline.mjs [--refresh | --check | --on | --off] [--data-dir <path>]\n`,
+        `Unknown argument: ${arg}\nUsage: statusline.mjs [--refresh | --check | --on | --off] [--data-dir <path>] [--lock <token>]\n`,
       );
       process.exit(2);
     }

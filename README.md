@@ -35,8 +35,8 @@ So the plugin ships no MCP server and no recording hooks. It ships skills that t
 
 The plugin adds a line such as `oxagen acme/payments · 3 waiting` after your own status line in Claude Code. It names the workspace the `oxagen` CLI works in and counts what waits on you there: approvals, agent questions, work in review, ready work assigned to you and steering suggestions. With no status line of your own, Oxagen's line is the whole status line.
 
-- **The line comes from a cache file, so the status line never waits on the network.** When the cache is more than a minute old, a background process asks Oxagen again. It gives each of its two `oxagen` commands 5 seconds. If Oxagen is slow, the last count for the same workspace stays for up to 10 minutes.
-- **The line stays hidden when there is nothing to show.** That happens when the CLI is missing, you are signed out, this machine is not enrolled in the workspace, or you turned the line off. The line can take up to a minute to catch a change, such as signing out.
+- **The line comes from a cache file, so the status line never waits on the network.** Once the cache is stale a background process asks Oxagen again, with a bound on each `oxagen` command. If Oxagen is slow, the last count for the same workspace stays a while rather than blinking out. The constants in `scripts/statusline.mjs` are the record of every one of these times.
+- **The line stays hidden when there is nothing to show.** That happens when the CLI is missing, you are signed out, this machine is not enrolled in the workspace, or you turned the line off. A change such as signing out can take up to two minutes to reach the line, and `/oxagen:statusline` names the reason at once.
 - **The plugin writes nothing to your settings.** It draws the line through its mod, plugin code that runs inside Claude Code, so your `statusLine` setting stays as it is. This needs Claude Code 2.1.287 or later, in a terminal.
 
 Run `/oxagen:statusline` to see the line, or why it is hidden. It asks Oxagen right away, so it can take up to 30 seconds. `/oxagen:statusline off` hides the line, and `/oxagen:statusline on` shows it again.
