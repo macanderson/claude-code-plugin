@@ -89,7 +89,13 @@ read_name() {
         exit 2
     fi
 }
-name="$(read_name "$manifest")"
+# `set -e` aborts on a failed assignment, and jq — the preferred reader and the
+# first branch — exits 2 on a missing file. So the message below never printed on
+# the one path it was written for: a maintainer pointing this script at today's
+# cursor-plugin main got a bare exit 2 and no explanation.
+if ! name="$(read_name "$manifest")"; then
+    name=""
+fi
 if [ "$name" != "oxagen" ]; then
     echo "$dest is not a checkout of the Oxagen plugin for Cursor: $manifest is missing, or its name is not oxagen." >&2
     echo "The rewrite that adds it is macanderson/cursor-plugin#3, which is open and unmerged. Until it lands, check out that branch and point this script at it." >&2

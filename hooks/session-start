@@ -22,6 +22,15 @@
 set -uo pipefail
 
 harness="${1:-}"
+# A name this hook does not know is `other`, not Claude Code. `claude-code` had
+# no arm of its own, so it sat under `*` and a typo in a hooks file
+# (`claude_code`, `windsurf`) read Claude Code's config files, printed Claude
+# Code's advice, and then emitted the generic output shape Claude Code does not
+# read — wrong in all three places, and silently.
+case "$harness" in
+    claude-code | codex | cursor | other | "") ;;
+    *) harness=other ;;
+esac
 if [ -z "$harness" ]; then
     if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
         harness=cursor
@@ -40,13 +49,14 @@ fi
 # someone added by hand for the hosted mcp.oxagen.sh, or the 0.x plugin's
 # mcp.oxagen.ai, has a remote url and serves no steering, so it does not count.
 #
-# What `oxagen agent enroll` writes is not established here: nothing in this
-# repository names the CLI version or the function that writes the entry, and
-# the function that would settle it lives in oxageninc/product. So a strict
-# test that misses a shape enrollment really writes would call an enrolled
-# machine un-enrolled, which is why the hint below says the entry does not look
-# enrolled rather than that the machine is not. Cite the writing function here
-# when somebody can reach it, and the hint can go back to being definite.
+# What enrollment writes is settled. In oxageninc/product,
+# `packages/tacho/src/host/mcp-config-writer.ts` writes the JSON entry:
+# `stdioServerEntry` gives it a `command`, `httpServerEntry` gives it a `url`
+# from `gatewayUrl(port, enrollmentId)`, and one of the two is chosen per
+# harness. `host/gateway-entry-writer.ts`'s `codexMcpTable` writes Codex's TOML
+# table, and its `antigravityMcpPath` writes Antigravity's JSON through the same
+# path as Cursor's. So the test below matches both shapes enrollment writes, and
+# nothing else.
 LOOPBACK_URL='^https?://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)'
 
 # True when a JSON config file has an enrolled `oxagen` server under
@@ -75,7 +85,15 @@ has_oxagen_entry() {
             process.exit(ok ? 0 : 1);
         ' "$file" "$LOOPBACK_URL" >/dev/null 2>&1
     else
-        grep -q '"oxagen"[[:space:]]*:[[:space:]]*{' "$file" 2>/dev/null
+        # Neither jq nor node. A plain grep cannot read a nested object, so it
+        # cannot tell an enrolled entry from a hand-added hosted one — and
+        # matching `"oxagen": {` alone returned a false ALL-CLEAR for exactly
+        # the hosted shape the strict test exists to reject. Requiring a
+        # `command` or a loopback `url` somewhere after the key is still not a
+        # parse, but it errs the other way: a hosted-only entry no longer reads
+        # as enrolled, and the worst case is the hint on a machine that is.
+        grep -A 8 '"oxagen"[[:space:]]*:[[:space:]]*{' "$file" 2>/dev/null |
+            grep -qE '"command"[[:space:]]*:|"url"[[:space:]]*:[[:space:]]*"https?://(127\.0\.0\.1|localhost|\[::1\])'
     fi
 }
 
@@ -135,9 +153,8 @@ case "$harness" in
         # Claude Code's advice sends the person to the wrong place twice.
         label=""
         ;;
-    *)
-        label=""
-        [ "$harness" = "claude-code" ] && label="Claude Code"
+    claude-code)
+        label="Claude Code"
         if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
             has_oxagen_entry "${OXAGEN_CLOUD_CLAUDE_DIR:-$HOME/.config/oxagen/cloud-claude}/.claude.json" && enrolled=1
         fi
@@ -164,8 +181,11 @@ case "$harness" in
     other)
         next="If the person asks about Oxagen, offer to set it up with the oxagen-setup skill first, which names the step for this harness."
         ;;
-    *)
+    claude-code)
         next="If the person asks about Oxagen or runs an /oxagen command, suggest /oxagen:setup first."
+        ;;
+    *)
+        next="If the person asks about Oxagen, offer to set it up with the oxagen-setup skill first, which names the step for this harness."
         ;;
 esac
 context="The Oxagen plugin is installed. ${state}, so Oxagen's MCP tools and the workspace's steering records are not available in this session. ${next}"

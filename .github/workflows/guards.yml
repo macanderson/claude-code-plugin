@@ -1,0 +1,79 @@
+# The repository's guards, and the only workflow it has.
+#
+# `scripts/check-manifests.sh` existed before this file and nothing started it,
+# so the drift it exists to catch — one manifest's version moving without the
+# other's — was caught by whoever happened to remember. The same was true of the
+# syntax of the shipped scripts and of the status line's own tests.
+#
+# Cost: one ubuntu runner for well under a minute per pull request. It installs
+# nothing, builds nothing and makes no network call beyond the checkout, so it
+# is a few GitHub Actions minutes a month against the $1,000 operating ceiling.
+name: guards
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  guards:
+    name: manifests, syntax and tests
+    runs-on: ubuntu-latest
+    steps:
+      # Owed: a commit-SHA pin. The session that added this workflow could not
+      # reach github.com/actions/checkout to resolve one, and shipping a SHA it
+      # had not verified would be a constant nobody checked. Replace this with
+      # `actions/checkout@<sha> # v5.x` — it is a one-line change for anyone who
+      # can read that repository.
+      - uses: actions/checkout@v5
+
+      - name: The two manifests and the marketplace entry agree
+        run: ./scripts/check-manifests.sh
+
+      - name: Every shipped shell script parses
+        run: |
+          for f in scripts/watch-run scripts/*.sh hooks/session-start/*; do
+            [ -f "$f" ] || continue
+            case "$f" in *.cmd) continue ;; esac
+            head -n1 "$f" | grep -qE '^#!.*(ba)?sh' || continue
+            echo "bash -n $f"
+            bash -n "$f"
+          done
+
+      - name: Every shipped Node script parses
+        run: |
+          for f in scripts/*.mjs hooks/*.mjs; do
+            [ -f "$f" ] || continue
+            echo "node --check $f"
+            node --check "$f"
+          done
+
+      - name: Tests
+        run: |
+          if ls scripts/*.test.mjs >/dev/null 2>&1; then
+            node --test scripts/*.test.mjs
+          else
+            echo "no test files"
+          fi
+
+      - name: Every command's front matter parses, and names a description
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            let bad = 0;
+            for (const name of fs.readdirSync("commands")) {
+              if (!name.endsWith(".md")) continue;
+              const text = fs.readFileSync("commands/" + name, "utf8");
+              const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
+              if (!m) { console.error(name + ": no front matter"); bad++; continue; }
+              if (!/^description:\s*"/m.test(m[1])) {
+                console.error(name + ": description is missing, or is not quoted");
+                bad++;
+              }
+            }
+            if (bad) process.exit(1);
+            console.log("every command front matter parses");
+          '

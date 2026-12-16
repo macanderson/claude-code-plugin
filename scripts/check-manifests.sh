@@ -23,7 +23,7 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 node -e '
-const { readFileSync } = require("node:fs");
+const { readFileSync, statSync } = require("node:fs");
 const { join } = require("node:path");
 const root = process.argv[1];
 const read = (p) => JSON.parse(readFileSync(join(root, p), "utf8"));
@@ -64,16 +64,33 @@ if (keys(claude) !== keys(codex)) {
   problems.push("keywords differ between the Claude Code and Codex manifests");
 }
 
-// Every path the Codex manifest declares has to exist.
-for (const field of ["skills", "hooks"]) {
+// Every path the Codex manifest declares has to exist, AS THE KIND IT NEEDS.
+// `skills` wants a directory and `hooks` wants a file; treating EISDIR as
+// success everywhere let `"hooks": "./hooks/"` pass, which Codex cannot read.
+for (const [field, kind] of [["skills", "directory"], ["hooks", "file"]]) {
   const value = codex[field];
   if (typeof value !== "string") continue;
+  const path = join(root, value.replace(/\/$/, ""));
+  let stats;
   try {
-    readFileSync(join(root, value.replace(/\/$/, "")));
-  } catch (error) {
-    if (error.code === "EISDIR") continue;
+    stats = statSync(path);
+  } catch {
     problems.push(`.codex-plugin/plugin.json ${field} points at ${value}, which is not there`);
+    continue;
   }
+  const isRight = kind === "directory" ? stats.isDirectory() : stats.isFile();
+  if (!isRight) {
+    problems.push(`.codex-plugin/plugin.json ${field} points at ${value}, which is not a ${kind}`);
+  }
+}
+
+// The two manifests claim to be one package, so a network surface one declares
+// and the other does not is a difference worth naming. Codex has no documented
+// equivalent of the Claude Code manifest network.hosts block, so this cannot be
+// mirrored; the check is that no second, differing block appears.
+if (claude.network && codex.network &&
+    JSON.stringify(claude.network) !== JSON.stringify(codex.network)) {
+  problems.push("the two manifests declare different network blocks");
 }
 
 if (problems.length === 0) {
