@@ -7,15 +7,15 @@ the parent platform release.
 
 ## [Unreleased]
 
-## [1.1.0] - 2026-12-14
+## [1.1.0] — 2026-12-14
 
 ### Added
 - `/oxagen:review-diff [base ref]` checks a branch's commits against the workspace's published steering before a pull request opens.
   - With no base ref, it compares `HEAD` with its merge base with the remote's default branch, as a pull request does. If you give a base ref, it compares that commit directly with `HEAD`. Uncommitted work is left out.
   - It judges the `must` and `should` records that reach the repository. It adds the workspace's `match` records whose `applies_to` globs match a changed path, and records whose label or description fits the change. If it can't read the workspace's published files, it uses search instead and says it could not check workspace paths.
-  - Organization records come from search. Search returns at most 50 records a call and no globs, so organization records are never checked by path.
+  - Organization records come from search. Search returns no globs and caps each call at its own limit, so organization records are never checked by path.
   - The report lists breaks with file and line, then the records the diff can't settle, then how many records the change follows. A record that could cover a file no reviewer could read is never counted as followed. A coverage section names what the review could not check, and keeps the records it found apart from the records it judged. The command changes no file.
-- The `oxagen:steering-reviewer` agent, in a new `agents/` folder. `/oxagen:review-diff` hands it the diff and the records, so the judging runs in a fresh context. It reads no file on disk.
+- The `oxagen:steering-reviewer` agent, in a new `agents/` folder. `/oxagen:review-diff` hands it the diff and the records, so the judging runs in a fresh context. It reads no file on disk: the only whole files it ever sees are changed files it asked for, read from the commit under review and handed back to it.
 
 ## [1.0.0] — 2026-12-14
 
