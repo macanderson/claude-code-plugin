@@ -7,6 +7,29 @@ the parent platform release.
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-16
+
+1.1.0, 1.2.0 and 1.3.0 are `/oxagen:review-diff`, the status line and
+`/oxagen:watch-run`, each in review beside this change. The four take the next
+four minors in whatever order they merge, so whichever lands out of order
+renumbers this entry and `version` in both manifests together at merge time;
+`scripts/check-manifests.sh` fails if one manifest moves without the other.
+
+### Added
+- A Codex manifest, `.codex-plugin/plugin.json`, so Codex can install the skills from this repository. `codex plugin marketplace add macanderson/claude-code-plugin` adds the marketplace, and the plugin is installed from `/plugins` in a session or the ChatGPT desktop app's Plugins tab. The manifest points Codex at `hooks/codex-hooks.json`, declares `skills` as `./skills/`, which is the only place Codex finds them, and declares `commands` as an empty array — Codex's installer migrates a manifest's commands into skills and defaults that to `commands/` when the key is absent, so omitting it would have published this repository's Claude-only commands to Codex as skills.
+- `scripts/sync-cursor-plugin.sh`, which copies the skills and `hooks/session-start` into the Oxagen plugin for Cursor. `--check` only compares. It needs a checkout of macanderson/cursor-plugin#3, which is open and unmerged: `main` there is still the 0.x plugin and carries no `.cursor-plugin/plugin.json` named `oxagen`.
+- `scripts/check-manifests.sh`, which holds `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and the `.claude-plugin/marketplace.json` entry to the same name, version, homepage, repository, license and keywords. Nothing held them together but a sentence in CONTRIBUTING.md.
+- `.github/workflows/guards.yml`, the repository's first workflow and its only one. It runs `check-manifests.sh`, parses every shipped shell and Node script, runs the tests under `scripts/`, and checks that each command's front matter parses and carries a quoted `description`. Without it nothing started `check-manifests.sh`, so the drift it exists to catch was caught by whoever remembered. It installs nothing and builds nothing: a few Actions minutes a month.
+
+### Changed
+- The `oxagen-setup` skill enrolls the harness it runs in: Claude Code, Codex, Cursor or Stella. It says where each one's MCP server goes and how to load it.
+- The `oxagen` skill says its command table is for Claude Code, and names the skill to use where the commands don't exist.
+- `hooks/session-start` takes the harness name from its hooks file. It checks that harness's MCP config for an `oxagen` server that enrollment wrote, one that starts Oxagen's local shim or dials this machine. A hand-added server for the hosted `mcp.oxagen.sh`, or the 0.x `mcp.oxagen.ai`, no longer counts as enrolled. It prints the output shape that harness reads.
+- The setup skill and `/oxagen:setup` check the sign-in with `oxagen workspace list`, which asks the server, sign in with `oxagen login --browser`, expect `oxagen agent status` to exit 1 before enrollment, and ask before they enroll. They point to **Organization → API keys** for a key.
+- Enrollment runs `oxagen agent register-machine --harness <harness> --enroll`, which mints the enrollment token and spends it on the machine. Neither the skill nor `/oxagen:setup` asks for, reads or runs a one-time `oxe_1time_` token any more: a token on a command line means it was typed into the chat, and Oxagen's [ADR-9277](https://github.com/oxageninc/product/blob/main/docs/adr/ADR-9277-no-secret-passes-through-a-model.md) (Accepted, 2026-11-16) rules that no secret passes through a model. Its decision 10 names this command as the replacement.
+- The setup skill's harness table carries Antigravity (`~/.gemini/config/mcp_config.json`), which enrollment writes and the table omitted, and it no longer enumerates what `--all` reaches — `oxagen agent enroll --help` is the list.
+- `/oxagen:doctor` no longer says a status run writes every missing MCP entry. It writes one only on a machine enrolled before the harness got one.
+
 ## [1.0.0] — 2026-12-14
 
 1.0 rebuilds the plugin for Oxagen as it is today: agent governance, steering, work and cloud sandboxes. It replaces the plugin for Oxagen's earlier knowledge-graph product.
