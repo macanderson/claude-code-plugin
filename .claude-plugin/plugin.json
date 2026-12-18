@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "oxagen",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Set up Oxagen from Claude Code and work with it without leaving the terminal: your queue, your workspace's steering records, cloud sandbox templates, and chat with stella, Oxagen's in-app agent.",
   "author": {
     "name": "Oxagen",
@@ -9,7 +9,7 @@
     "url": "https://oxagen.sh"
   },
   "homepage": "https://oxagen.sh",
-  "repository": "https://github.com/macanderson/claude-code-plugin",
+  "repository": "https://github.com/oxageninc/claude-code-plugin",
   "license": "MIT",
   "keywords": [
     "oxagen",
