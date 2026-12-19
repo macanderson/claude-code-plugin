@@ -72,6 +72,7 @@ These slash commands come with the Oxagen plugin for Claude Code. Codex and Curs
 | `/oxagen:answer` | Answer the questions agents asked you |
 | `/oxagen:ask-stella` | Talk to stella |
 | `/oxagen:steering` | Find the records that apply to this repository or a topic |
+| `/oxagen:review-diff` | Check this branch's diff against the steering before you open a pull request |
 | `/oxagen:new-record` | Draft a steering record and open its steering PR |
 | `/oxagen:import-rules` | Turn this repository's agent instruction files into steering records |
 | `/oxagen:remember` | Keep a lesson from this session |

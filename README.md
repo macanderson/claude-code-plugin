@@ -90,6 +90,7 @@ Run `/oxagen:statusline` to see the line, or why it is hidden. It asks Oxagen ri
 | Command | What it does |
 |---|---|
 | `/oxagen:steering [topic \| record ID]` | Shows the published records that reach this repository or a topic, grouped by force |
+| `/oxagen:review-diff [base ref]` | Checks this branch's commits against the steering before you open a pull request, and reports each record the change breaks with its file and line |
 | `/oxagen:new-record <words>` | Drafts a steering record, checks it against the rules, and opens its steering PR |
 | `/oxagen:import-rules [paths]` | Turns `CLAUDE.md`, `AGENTS.md`, Cursor rules and skills into steering records through one steering PR |
 | `/oxagen:remember [lesson]` | Keeps a correction, preference or decision from this session as a lesson |
@@ -124,6 +125,12 @@ Commands that start paid sandboxes or open pull requests show you what they will
 
 The skills name tools without a harness prefix. Where a step differs by harness, the skill says which harness it is for, so Codex and the Cursor plugin use the same files.
 
+## Agents
+
+| Agent | What it does |
+|---|---|
+| `oxagen:steering-reviewer` | Judges a diff against the records `/oxagen:review-diff` hands it, in a context of its own |
+
 ## Layout
 
 ```text
@@ -131,6 +138,7 @@ The skills name tools without a harness prefix. Where a step differs by harness,
   plugin.json         the plugin manifest
   marketplace.json    the marketplace listing
 commands/             one file per /oxagen: command
+agents/               the steering-reviewer agent
 skills/               the skills above
 hooks/
   hooks.json          registers the SessionStart check and the status line mod
