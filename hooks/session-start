@@ -12,7 +12,7 @@
 # guesses from the environment.
 #
 # The source of this file is hooks/session-start in
-# macanderson/claude-code-plugin. The Cursor plugin (macanderson/cursor-plugin)
+# oxageninc/claude-code-plugin. The Cursor plugin (macanderson/cursor-plugin)
 # carries a copy that scripts/sync-cursor-plugin.sh makes. Edit the source,
 # never the copy.
 #

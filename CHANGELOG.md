@@ -9,7 +9,7 @@ the parent platform release.
 
 ## [1.6.0] — 2026-12-16
 
-`main` is at 1.5.0, so this entry takes the next minor above it. 1.1.0 through
+`main` is at 1.5.1, so this entry takes the next minor above it. 1.1.0 through
 1.3.0 are unused. The status line in #7 holds 1.7.0, so if that lands first,
 renumber this entry and `version` in both manifests together;
 `scripts/check-manifests.sh` fails if one manifest moves without the other, and
@@ -23,6 +23,17 @@ the `guards` workflow fails a version older than the base branch's.
   - Organization records come from search. Search returns no globs and caps each call at its own limit, so organization records are never checked by path.
   - The report lists breaks with file and line, then the records the diff can't settle, then how many records the change follows. A record that could cover a file no reviewer could read is never counted as followed. A coverage section names what the review could not check, and keeps the records it found apart from the records it judged. The command changes no file.
 - The `oxagen:steering-reviewer` agent, in a new `agents/` folder. `/oxagen:review-diff` hands it the diff and the records, so the judging runs in a fresh context. It reads no file on disk: the only whole files it ever sees are changed files it asked for, read from the commit under review and handed back to it.
+
+## [1.5.1] — 2026-12-18
+
+### Changed
+- The plugin moved to Oxagen's organization: it now lives at
+  `oxageninc/claude-code-plugin`. Add the marketplace with
+  `/plugin marketplace add oxageninc/claude-code-plugin` (Claude Code) or
+  `codex plugin marketplace add oxageninc/claude-code-plugin` (Codex).
+  GitHub redirects the URLs of the old home under Mac's personal account, so existing
+  installs keep working. `repository` in both manifests and the marketplace
+  entry, and the links in `README.md` and `CONTRIBUTING.md`, name the new home.
 
 ## [1.5.0] — 2026-12-16
 
@@ -50,7 +61,7 @@ renumbers this entry and `version` in both manifests together at merge time;
 `scripts/check-manifests.sh` fails if one manifest moves without the other.
 
 ### Added
-- A Codex manifest, `.codex-plugin/plugin.json`, so Codex can install the skills from this repository. `codex plugin marketplace add macanderson/claude-code-plugin` adds the marketplace, and the plugin is installed from `/plugins` in a session or the ChatGPT desktop app's Plugins tab. The manifest points Codex at `hooks/codex-hooks.json`, declares `skills` as `./skills/`, which is the only place Codex finds them, and declares `commands` as an empty array — Codex's installer migrates a manifest's commands into skills and defaults that to `commands/` when the key is absent, so omitting it would have published this repository's Claude-only commands to Codex as skills.
+- A Codex manifest, `.codex-plugin/plugin.json`, so Codex can install the skills from this repository. `codex plugin marketplace add oxageninc/claude-code-plugin` adds the marketplace, and the plugin is installed from `/plugins` in a session or the ChatGPT desktop app's Plugins tab. The manifest points Codex at `hooks/codex-hooks.json`, declares `skills` as `./skills/`, which is the only place Codex finds them, and declares `commands` as an empty array — Codex's installer migrates a manifest's commands into skills and defaults that to `commands/` when the key is absent, so omitting it would have published this repository's Claude-only commands to Codex as skills.
 - `scripts/sync-cursor-plugin.sh`, which copies the skills and `hooks/session-start` into the Oxagen plugin for Cursor. `--check` only compares. It needs a checkout of macanderson/cursor-plugin#3, which is open and unmerged: `main` there is still the 0.x plugin and carries no `.cursor-plugin/plugin.json` named `oxagen`.
 - `scripts/check-manifests.sh`, which holds `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and the `.claude-plugin/marketplace.json` entry to the same name, version, homepage, repository, license and keywords. Nothing held them together but a sentence in CONTRIBUTING.md.
 - `.github/workflows/guards.yml`, the repository's first workflow and its only one. It runs `check-manifests.sh`, parses every shipped shell and Node script, runs the tests under `scripts/`, and checks that each command's front matter parses and carries a quoted `description`. Without it nothing started `check-manifests.sh`, so the drift it exists to catch was caught by whoever remembered. It installs nothing and builds nothing: a few Actions minutes a month.
