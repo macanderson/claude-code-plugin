@@ -142,8 +142,10 @@ hooks/
   plugin.json         the Codex manifest
 scripts/
   statusline.mjs         prints the status line text from its cache and refreshes the cache
-  statusline.test.mjs    tests for it, beside hooks/register.test.mjs for the mod:
-                         `node --test scripts/statusline.test.mjs hooks/register.test.mjs`
+  statusline-lock.mjs    the lock that lets one refresh run at a time
+  statusline.test.mjs    tests for both, beside statusline-lock.test.mjs for the lock and
+                         hooks/register.test.mjs for the mod: `node --test scripts/statusline.test.mjs
+                         scripts/statusline-lock.test.mjs hooks/register.test.mjs`
   watch-run              reads a sandbox run every 30 seconds for /oxagen:watch-run
                          needs bash, as Claude Code's own Bash tool does
   sync-cursor-plugin.sh  copies the skills and the hook into cursor-plugin

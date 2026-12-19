@@ -44,22 +44,19 @@
 import { createHash } from "node:crypto";
 import {
   accessSync,
-  closeSync,
   constants,
-  linkSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { lockStore } from "./statusline-lock.mjs";
 
 /** Refresh a cache older than this. */
 const MAX_AGE_MS = 60_000;
@@ -120,7 +117,6 @@ const UNSCOPED = SCOPE_VARS.map(() => "").join("\n");
 const SCOPE_ID = digest(scope());
 const CACHE_NAME = cacheName();
 const CACHE_FILE = join(CACHE_DIR, `${CACHE_NAME}.json`);
-const LOCK_FILE = join(CACHE_DIR, `${CACHE_NAME}.lock`);
 /**
  * The choice file's name. It is NOT `${CACHE_NAME}.json`: on the default
  * install `cacheName()` answers "statusline" and the choice answered
@@ -229,7 +225,7 @@ function choiceFile(dataDir) {
 // The choice must never be the cache or the lock. `cacheName()` can grow
 // branches, and the collision above was silent: a crash at load is the cheap
 // way to keep this class of bug from shipping again.
-if (choiceFile() === CACHE_FILE || choiceFile() === LOCK_FILE) {
+if (choiceFile() === CACHE_FILE || /\.lock\.\d+$/.test(CHOICE_NAME)) {
   throw new Error(
     `statusline.mjs: the choice file ${choiceFile()} collides with the cache or the lock.`,
   );
@@ -302,158 +298,37 @@ function shownLine(cache, now) {
 
 // The lock.
 //
-// The lock file holds "<process ID> <token>": the process that runs the
-// refresh, and a token only the lock's holder knows. A lock belongs to a
-// refresh that died when its process is gone, when it names no process and is
-// older than STALE_LOCK_MS, or when it is older than ABANDONED_LOCK_MS.
+// scripts/statusline-lock.mjs keeps it: numbered files beside the cache, so a
+// takeover of a dead lock creates the next number and never removes a live
+// one. The functions below are the names the rest of this script uses.
 
-/** The lock as it is on disk, or undefined when there is none. */
-function readLock() {
-  try {
-    const { mtimeMs } = statSync(LOCK_FILE);
-    const raw = readFileSync(LOCK_FILE, "utf8");
-    const [pid, token] = raw.trim().split(" ");
-    return { raw, mtimeMs, pid: Number(pid), token };
-  } catch {
-    return undefined;
-  }
-}
+const lock = lockStore({
+  dir: CACHE_DIR,
+  name: CACHE_NAME,
+  token: () => lockToken,
+  staleMs: STALE_LOCK_MS,
+  abandonedMs: ABANDONED_LOCK_MS,
+  fileMode: FILE_MODE,
+});
 
-/** Whether a process with this ID runs. */
-function isRunning(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
-}
-
-/**
- * Whether a lock's refresh still runs. A new file's time can be a fraction of
- * a millisecond ahead of Date.now(), so the age counts either way.
- */
-function isLive(lock) {
-  const age = Math.abs(Date.now() - lock.mtimeMs);
-  if (age >= ABANDONED_LOCK_MS) return false;
-  if (Number.isInteger(lock.pid) && lock.pid > 0) return isRunning(lock.pid);
-  return age < STALE_LOCK_MS;
-}
-
-/** Creates the lock for `pid`, or returns false when a lock exists. */
-function createLock(pid) {
-  let fd;
-  try {
-    fd = openSync(LOCK_FILE, "wx", FILE_MODE);
-  } catch (error) {
-    if (error?.code === "EEXIST") return false;
-    throw error;
-  }
-  try {
-    writeSync(fd, `${pid} ${lockToken}`);
-  } finally {
-    closeSync(fd);
-  }
-  return true;
-}
-
-/**
- * Whether this process holds the lock. A lock old enough for another refresh
- * to take it over (ABANDONED_LOCK_MS, the same age `isLive()` calls dead) does
- * not count as held, even while it still carries this process's token: a
- * refresh that resumes after that long has to assume the takeover happened
- * rather than write over the lock, or the cache, that the new owner wrote.
- */
-function holdsLock() {
-  const lock = readLock();
-  if (lock?.token !== lockToken) return false;
-  return Math.abs(Date.now() - lock.mtimeMs) < ABANDONED_LOCK_MS;
-}
-
+/** Whether this process holds the lock. */
+const holdsLock = () => Boolean(lock.holds());
 /** Names `pid` as the process that runs this process's refresh. */
-function setLockOwner(pid) {
-  try {
-    if (holdsLock()) writeFileSync(LOCK_FILE, `${pid} ${lockToken}`);
-  } catch {}
-}
-
-/** Removes the lock if this process holds it. */
-function dropLock() {
-  try {
-    if (holdsLock()) unlinkSync(LOCK_FILE);
-  } catch {}
-}
-
-/**
- * Removes a lock that belongs to a refresh that died. It moves the lock aside
- * first and looks at what it moved: when another process made a new lock in
- * the meantime, it puts that lock back. Returns false when the lock stays.
- */
-function removeDeadLock(seen) {
-  const moved = `${LOCK_FILE}.${lockToken}.dead`;
-  try {
-    renameSync(LOCK_FILE, moved);
-  } catch (error) {
-    // Gone already, so the caller can try to take it. Any other error leaves it.
-    return error?.code === "ENOENT";
-  }
-  let isSame = false;
-  let movedRaw;
-  try {
-    movedRaw = readFileSync(moved, "utf8");
-    isSame = movedRaw === seen.raw && statSync(moved).mtimeMs === seen.mtimeMs;
-  } catch {}
-  if (!isSame) {
-    // Another process made a new lock while this one was moved aside, and the
-    // rename above has ALREADY taken it off its path — so the lock is dropped
-    // until something puts it back, and leaving the `.dead` file alone puts
-    // nothing back. A link is tried first and is the exact restore: it fails
-    // with EEXIST if a lock exists again, so it never replaces one. Where the
-    // filesystem has no hard links — a cross-device cache dir, a restrictive
-    // container mount — the content is written back instead, under "wx" so a
-    // lock that reappeared in the meantime still wins.
-    let isRelinked = false;
-    try {
-      linkSync(moved, LOCK_FILE);
-      isRelinked = true;
-    } catch (error) {
-      isRelinked = error?.code === "EEXIST";
-    }
-    if (!isRelinked && movedRaw !== undefined) {
-      try {
-        const fd = openSync(LOCK_FILE, "wx", FILE_MODE);
-        try {
-          // The bytes of `moved`, not `seen.raw`. On this branch `moved` holds
-          // the lock another refresh made while this one was moving the dead
-          // lock aside, and `seen.raw` is the DEAD lock. Writing `seen.raw`
-          // back put a dead token at LOCK_FILE and dropped the live refresh's
-          // ownership, so that refresh could not save its answer and the next
-          // caller took the lock from under it.
-          writeSync(fd, movedRaw);
-        } finally {
-          closeSync(fd);
-        }
-        isRelinked = true;
-      } catch (error) {
-        isRelinked = error?.code === "EEXIST";
-      }
-    }
-    if (!isRelinked) return false;
-  }
-  try {
-    unlinkSync(moved);
-  } catch {}
-  return isSame;
-}
+const setLockOwner = (pid) => lock.setOwner(pid);
+/** Lets the lock go if this process holds it. */
+const dropLock = () => lock.drop();
 
 /**
  * Deletes this script's leftovers in the cache folder: a `.tmp` from a write
- * that was interrupted, and a `.dead` from a lock sweep that did not finish.
- * Nothing else cleans them, and each one is a file per occurrence. Only files
- * older than ABANDONED_LOCK_MS go, so a live write is never touched.
+ * that was interrupted, a `.dead` or a bare `.lock` from the lock this branch
+ * used before the numbered one, and every numbered lock file below the
+ * highest. Nothing else cleans them, and each one is a file per occurrence.
+ * Only `.tmp`, `.dead` and `.lock` files older than ABANDONED_LOCK_MS go, so a
+ * live write is never touched; a numbered file below the highest is never the
+ * lock, whatever its age.
  */
 function sweepCache(now = Date.now()) {
+  lock.sweep();
   let names;
   try {
     names = readdirSync(CACHE_DIR);
@@ -461,7 +336,7 @@ function sweepCache(now = Date.now()) {
     return;
   }
   for (const name of names) {
-    if (!name.startsWith(CACHE_NAME) || !/\.(tmp|dead)$/.test(name)) continue;
+    if (!name.startsWith(CACHE_NAME) || !/\.(tmp|dead|lock)$/.test(name)) continue;
     const path = join(CACHE_DIR, name);
     try {
       if (now - statSync(path).mtimeMs < ABANDONED_LOCK_MS) continue;
@@ -473,13 +348,7 @@ function sweepCache(now = Date.now()) {
 /** Takes the lock, or returns false when another refresh holds it. */
 function takeLock() {
   mkdirSync(CACHE_DIR, { recursive: true, mode: DIR_MODE });
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    if (createLock(process.pid)) return true;
-    const lock = readLock();
-    if (!lock) continue;
-    if (isLive(lock) || !removeDeadLock(lock)) return false;
-  }
-  return false;
+  return lock.take(process.pid);
 }
 
 // The oxagen CLI.
