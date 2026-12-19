@@ -4,12 +4,12 @@ Set up [Oxagen](https://oxagen.sh) from Claude Code, then work with it without l
 
 - **Docs:** <https://docs.oxagen.sh/docs/getting-started>
 - **App:** <https://app.oxagen.sh>
-- **Issues:** <https://github.com/macanderson/claude-code-plugin/issues>
+- **Issues:** <https://github.com/oxageninc/claude-code-plugin/issues>
 
 ## Install
 
 ```text
-/plugin marketplace add macanderson/claude-code-plugin
+/plugin marketplace add oxageninc/claude-code-plugin
 /plugin install oxagen@oxagen
 ```
 
@@ -28,7 +28,7 @@ The skills under `skills/` also work in Codex and Cursor. The `/oxagen:` command
 **Codex.** This repository is a Codex plugin too. Codex reads its manifest from `.codex-plugin/plugin.json`, the compatibility path rather than a root `plugin.json`, so that Claude Code keeps reading `.claude-plugin/plugin.json` untouched. Because the package ships a lifecycle hook, it is not eligible for the public plugin directory; it installs from this marketplace. Add the marketplace in your terminal:
 
 ```text
-codex plugin marketplace add macanderson/claude-code-plugin
+codex plugin marketplace add oxageninc/claude-code-plugin
 ```
 
 Then install the plugin from `/plugins` in a Codex session, or from the Plugins tab in the ChatGPT desktop app. Those are the documented install surfaces; `codex plugin` itself documents only the `marketplace` subcommands.

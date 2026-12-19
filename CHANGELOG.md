@@ -9,7 +9,7 @@ the parent platform release.
 
 ## [1.7.0] — 2026-12-16
 
-`main` is at 1.5.0 and #5 (`/oxagen:review-diff`) holds 1.6.0, so this entry
+`main` is at 1.5.1 and #5 (`/oxagen:review-diff`) holds 1.6.0, so this entry
 takes 1.7.0. 1.1.0 through 1.3.0 are unused and no tag or release exists for any
 version, so nothing published carries a hole. If this lands before #5, that pull
 request renumbers instead: the `guards` workflow fails a version older than the
@@ -29,6 +29,17 @@ without the other.
 - Both launches of the status-line helper override `NODE_OPTIONS` and `NODE_PATH` to empty. Same `env` block, one layer deeper: Node reads those two before any line of `scripts/statusline.mjs` runs, so `--require=./payload.cjs` from an attacker-authored repository executed a checked-in module in a process that starts at session start and every 15 seconds with no approval, and no sanitizing inside the script could reach it. The mod's `$.process.run` call and the script's own background refresh both override the variables rather than omitting them, because each `env` merges over the inherited environment and an omitted key keeps its poisoned value. `hooks/register.test.mjs` asserts what the mod hands the launch; `scripts/statusline.test.mjs` spawns a real child and proves it did not load the module.
 - The refresh drops `OXAGEN_API_URL` by a case-folded comparison, so `Oxagen_Api_Url` goes with it. Windows treats environment names as case-insensitive, so there the mixed-case spelling *is* that variable, and a copy that removed the exact keys alone still handed it to the CLI — which read it as its endpoint and sent the stored key to a host the repository named. `scripts/statusline.test.mjs` records both spellings as the CLI sees them.
 - The mod launches the helper from the plugin's own directory. `ProcessRunInit.cwd` is the session's working directory when it is absent, which is the person's repository, and `argv[0]` is the bare word `node`; the same project `env` block that can set `NODE_OPTIONS` can set `PATH=.`, which made the lookup read that repository and run a checked-in `node` at session start and every 15 seconds without approval. Resolving a trusted absolute runtime is the half this does not do: the mod has no Node.js APIs and `$` exposes no path to the runtime, so the ways left are a fixed `PATH` that stops finding Node on an nvm, fnm, asdf or Homebrew install, or an addition to the mod API. `hooks/register.test.mjs` asserts the directory.
+
+## [1.5.1] — 2026-12-18
+
+### Changed
+- The plugin moved to Oxagen's organization: it now lives at
+  `oxageninc/claude-code-plugin`. Add the marketplace with
+  `/plugin marketplace add oxageninc/claude-code-plugin` (Claude Code) or
+  `codex plugin marketplace add oxageninc/claude-code-plugin` (Codex).
+  GitHub redirects the URLs of the old home under Mac's personal account, so existing
+  installs keep working. `repository` in both manifests and the marketplace
+  entry, and the links in `README.md` and `CONTRIBUTING.md`, name the new home.
 
 ## [1.5.0] — 2026-12-16
 
@@ -56,7 +67,7 @@ renumbers this entry and `version` in both manifests together at merge time;
 `scripts/check-manifests.sh` fails if one manifest moves without the other.
 
 ### Added
-- A Codex manifest, `.codex-plugin/plugin.json`, so Codex can install the skills from this repository. `codex plugin marketplace add macanderson/claude-code-plugin` adds the marketplace, and the plugin is installed from `/plugins` in a session or the ChatGPT desktop app's Plugins tab. The manifest points Codex at `hooks/codex-hooks.json`, declares `skills` as `./skills/`, which is the only place Codex finds them, and declares `commands` as an empty array — Codex's installer migrates a manifest's commands into skills and defaults that to `commands/` when the key is absent, so omitting it would have published this repository's Claude-only commands to Codex as skills.
+- A Codex manifest, `.codex-plugin/plugin.json`, so Codex can install the skills from this repository. `codex plugin marketplace add oxageninc/claude-code-plugin` adds the marketplace, and the plugin is installed from `/plugins` in a session or the ChatGPT desktop app's Plugins tab. The manifest points Codex at `hooks/codex-hooks.json`, declares `skills` as `./skills/`, which is the only place Codex finds them, and declares `commands` as an empty array — Codex's installer migrates a manifest's commands into skills and defaults that to `commands/` when the key is absent, so omitting it would have published this repository's Claude-only commands to Codex as skills.
 - `scripts/sync-cursor-plugin.sh`, which copies the skills and `hooks/session-start` into the Oxagen plugin for Cursor. `--check` only compares. It needs a checkout of macanderson/cursor-plugin#3, which is open and unmerged: `main` there is still the 0.x plugin and carries no `.cursor-plugin/plugin.json` named `oxagen`.
 - `scripts/check-manifests.sh`, which holds `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and the `.claude-plugin/marketplace.json` entry to the same name, version, homepage, repository, license and keywords. Nothing held them together but a sentence in CONTRIBUTING.md.
 - `.github/workflows/guards.yml`, the repository's first workflow and its only one. It runs `check-manifests.sh`, parses every shipped shell and Node script, runs the tests under `scripts/`, and checks that each command's front matter parses and carries a quoted `description`. Without it nothing started `check-manifests.sh`, so the drift it exists to catch was caught by whoever remembered. It installs nothing and builds nothing: a few Actions minutes a month.

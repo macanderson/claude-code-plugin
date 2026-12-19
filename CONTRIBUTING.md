@@ -86,5 +86,5 @@ Follow [SemVer](https://semver.org). Bump `version` in `.claude-plugin/plugin.js
 
 ## Reporting issues
 
-- Bugs and requests: <https://github.com/macanderson/claude-code-plugin/issues>
+- Bugs and requests: <https://github.com/oxageninc/claude-code-plugin/issues>
 - Security issues: <security@oxagen.sh>. Do not file a public issue for one.
