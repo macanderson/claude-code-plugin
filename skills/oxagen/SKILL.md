@@ -62,6 +62,7 @@ These slash commands come with the Oxagen plugin for Claude Code. Codex and Curs
 | `/oxagen:setup` | Install the CLI, sign in, enroll this machine and check the result |
 | `/oxagen:doctor` | Find out why Oxagen's tools or steering are missing |
 | `/oxagen:workspace` | Show or switch the workspace this machine reports to |
+| `/oxagen:statusline` | See the status line's count, or turn the line on or off |
 | `/oxagen:queue` | See everything that waits on you |
 | `/oxagen:work` | List ready work, or read one item |
 | `/oxagen:pick-up` | Start on a work item in this session |

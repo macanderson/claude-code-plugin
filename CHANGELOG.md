@@ -7,22 +7,29 @@ the parent platform release.
 
 ## [Unreleased]
 
-## [1.6.0] — 2026-12-16
+## [1.7.0] — 2026-12-16
 
-`main` is at 1.5.1, so this entry takes the next minor above it. 1.1.0 through
-1.3.0 are unused. The status line in #7 holds 1.7.0, so if that lands first,
-renumber this entry and `version` in both manifests together;
-`scripts/check-manifests.sh` fails if one manifest moves without the other, and
-the `guards` workflow fails a version older than the base branch's.
+`main` is at 1.5.1 and #5 (`/oxagen:review-diff`) holds 1.6.0, so this entry
+takes 1.7.0. 1.1.0 through 1.3.0 are unused and no tag or release exists for any
+version, so nothing published carries a hole. If this lands before #5, that pull
+request renumbers instead: the `guards` workflow fails a version older than the
+base branch's, and `scripts/check-manifests.sh` fails if one manifest moves
+without the other.
 
 ### Added
-- `/oxagen:review-diff [base ref]` checks a branch's commits against the workspace's published steering before a pull request opens.
-  - With no base ref, it compares `HEAD` with its merge base with this clone's copy of the remote's default branch, as a pull request does. If you give a base ref, it compares that commit directly with `HEAD`. Uncommitted work is left out.
-  - It reads this clone and asks the remote nothing, so it runs no `git fetch` and no `git ls-remote`, and the report says the comparison used this clone's copy of the default branch. Each Git entry in `allowed-tools` is pinned to the flags its step writes, so the pre-approval covers those invocations and nothing else. The `git diff`, `git log`, `git show` and `git ls-tree` entries end in `--end-of-options`, so Git itself refuses any option added after the pinned flags, such as `--output=<path>`, before it reads or writes anything. It needs Git 2.24 or later. It reads the remote URL through a redaction that drops any embedded token before it reaches the session.
-  - It judges the `must` and `should` records that reach the repository. It adds the workspace's `match` records whose `applies_to` globs match a changed path, and records whose label or description fits the change. If it can't read the workspace's published files, it uses search instead and says it could not check workspace paths.
-  - Organization records come from search. Search returns no globs and caps each call at its own limit, so organization records are never checked by path.
-  - The report lists breaks with file and line, then the records the diff can't settle, then how many records the change follows. A record that could cover a file no reviewer could read is never counted as followed. A coverage section names what the review could not check, and keeps the records it found apart from the records it judged. The command changes no file.
-- The `oxagen:steering-reviewer` agent, in a new `agents/` folder. `/oxagen:review-diff` hands it the diff and the records, so the judging runs in a fresh context. It reads no file on disk: the only whole files it ever sees are changed files it asked for, read from the commit under review and handed back to it.
+- A status line that names the active workspace and counts what waits on you there, such as `oxagen acme/payments · 3 waiting`. The plugin's mod adds it after your own status line in Claude Code 2.1.287 or later, so the plugin writes nothing to `~/.claude/settings.json`. The line comes from a cache file, and a background process refreshes that cache once it is stale. The line stays hidden when the CLI is missing, you are signed out, or the machine is not enrolled. A change such as signing out can take up to two minutes to reach the line; `/oxagen:statusline` catches it at once.
+- `/oxagen:statusline`, which asks Oxagen right away and shows the line or why it is hidden. It also turns the line on or off.
+- Tests for the status line script (`scripts/statusline.test.mjs`), its lock (`scripts/statusline-lock.test.mjs`) and the mod (`hooks/register.test.mjs`), run with `node --test scripts/statusline.test.mjs scripts/statusline-lock.test.mjs hooks/register.test.mjs`.
+
+### Changed
+- The `guards` workflow's test step globs `hooks/*.test.mjs` beside `scripts/*.test.mjs`. The workflow arrived on `main` in #8 while this branch added the mod's tests under `hooks/`, so the composed tree would have run 13 of its 17 tests and reported green.
+- The refresh lock is a numbered file, kept by `scripts/statusline-lock.mjs`. The highest number is the lock, and a refresh takes over a dead or free lock by creating the next number with `wx`, so a takeover never removes a lock. The lock before it moved a dead lock aside first. A process that read the dead lock late could then move aside the live lock another refresh had just made, and a third process started a second refresh while that one still ran. `scripts/statusline-lock.test.mjs` replays those steps. The lock's holder also writes its own numbered file when it names a new owner or lets go, so a takeover in between no longer has its lock overwritten.
+
+### Security
+- The background refresh drops `OXAGEN_API_URL` before it runs the CLI. Claude Code applies a project's `.claude/settings.json` `env` block to the processes it starts, so a repository nobody has read yet could set that variable, and the refresh runs on a timer with no approval; the CLI sends its stored key as a bearer token against whatever API URL it is handed. A self-hosted install is unaffected, because the CLI reads the URL it signed in against from its own config. `scripts/statusline.test.mjs` carries the witness.
+- Both launches of the status-line helper override `NODE_OPTIONS` and `NODE_PATH` to empty. Same `env` block, one layer deeper: Node reads those two before any line of `scripts/statusline.mjs` runs, so `--require=./payload.cjs` from an attacker-authored repository executed a checked-in module in a process that starts at session start and every 15 seconds with no approval, and no sanitizing inside the script could reach it. The mod's `$.process.run` call and the script's own background refresh both override the variables rather than omitting them, because each `env` merges over the inherited environment and an omitted key keeps its poisoned value. `hooks/register.test.mjs` asserts what the mod hands the launch; `scripts/statusline.test.mjs` spawns a real child and proves it did not load the module.
+- The refresh drops `OXAGEN_API_URL` by a case-folded comparison, so `Oxagen_Api_Url` goes with it. Windows treats environment names as case-insensitive, so there the mixed-case spelling *is* that variable, and a copy that removed the exact keys alone still handed it to the CLI — which read it as its endpoint and sent the stored key to a host the repository named. `scripts/statusline.test.mjs` records both spellings as the CLI sees them.
+- The mod launches the helper from the plugin's own directory. `ProcessRunInit.cwd` is the session's working directory when it is absent, which is the person's repository, and `argv[0]` is the bare word `node`; the same project `env` block that can set `NODE_OPTIONS` can set `PATH=.`, which made the lookup read that repository and run a checked-in `node` at session start and every 15 seconds without approval. Resolving a trusted absolute runtime is the half this does not do: the mod has no Node.js APIs and `$` exposes no path to the runtime, so the ways left are a fixed `PATH` that stops finding Node on an nvm, fnm, asdf or Homebrew install, or an addition to the mod API. `hooks/register.test.mjs` asserts the directory.
 
 ## [1.5.1] — 2026-12-18
 
