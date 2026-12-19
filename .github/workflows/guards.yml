@@ -55,10 +55,16 @@ jobs:
             node --check "$f"
           done
 
+      # `hooks/` is in the glob as well as `scripts/`. This branch adds
+      # `hooks/register.test.mjs` for the status-line mod, and a step that
+      # globbed `scripts/` alone would have run 13 of the 17 tests and
+      # reported green — the drift this workflow exists to catch, one
+      # directory over.
       - name: Tests
         run: |
-          if ls scripts/*.test.mjs >/dev/null 2>&1; then
-            node --test scripts/*.test.mjs
+          files=$(ls scripts/*.test.mjs hooks/*.test.mjs 2>/dev/null || true)
+          if [ -n "$files" ]; then
+            node --test $files
           else
             echo "no test files"
           fi
