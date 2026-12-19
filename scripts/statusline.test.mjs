@@ -300,3 +300,130 @@ test(
     );
   },
 );
+
+/**
+ * Whether process `pid` still runs. A zombie is a process that ended and waits
+ * for its parent to read its status; in a container whose first process reaps
+ * nothing, a killed orphan stays one, so on Linux it counts as ended.
+ */
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  if (process.platform !== "linux") return true;
+  try {
+    // The state is the field after the command name, which sits in parentheses.
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+  } catch {
+    return false;
+  }
+}
+
+/** Waits up to `ms` for process `pid` to end, and resolves whether it did. */
+async function ends(pid, ms = 3_000) {
+  for (const until = Date.now() + ms; Date.now() < until; ) {
+    if (!isAlive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return !isAlive(pid);
+}
+
+/**
+ * A fake `oxagen` in a folder of its own. `workspace` is the body of its
+ * `workspace current` answer, `attention` of its `attention` one. Each body is
+ * shell; `$PIDS` is a file it may record process IDs in.
+ */
+function fakeCli(home, { workspace, attention }) {
+  const bin = join(home, "bin");
+  mkdirSync(bin, { recursive: true });
+  const pids = join(home, "pids.txt");
+  writeFileSync(
+    join(bin, "oxagen"),
+    `#!/bin/sh\nPIDS='${pids}'\ncase "$1" in\n  workspace) ${workspace} ;;\n  attention) ${attention} ;;\nesac\n`,
+    { mode: 0o755 },
+  );
+  return { bin, pids };
+}
+
+const WORKSPACE_JSON = `printf '%s' '{"workspace":"acme/payments","connected":true}'`;
+const ATTENTION_JSON = `printf '%s' '{"items":[],"nextCursor":null,"total":3}'`;
+
+test(
+  "a process the CLI leaves behind holding its output is ended, and the answer still counts (witness for thread 4942788193)",
+  { skip: process.platform === "win32" ? "the fake CLI is a POSIX shell script" : false },
+  async () => {
+    // The reviewer's reproduction: the CLI starts `sleep 60`, prints its JSON
+    // and exits, and the sleep keeps the CLI's stdout open. When the CLI led
+    // its own group, Node reaped it at once, the script could not safely
+    // signal the group, `close` never fired, the command timed out after
+    // CLI_TIMEOUT_MS, and the sleep ran on.
+    const { home, cache } = sandbox();
+    const { bin, pids } = fakeCli(home, {
+      workspace: `sleep 60 & echo $! >> "$PIDS"; ${WORKSPACE_JSON}; exit 0`,
+      attention: `${ATTENTION_JSON}; exit 0`,
+    });
+    const started = Date.now();
+    execFileSync(process.execPath, [SCRIPT, "--refresh"], {
+      env: { ...env(home), PATH: `${bin}:/usr/bin:/bin` },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    const tookMs = Date.now() - started;
+    const written = JSON.parse(readFileSync(join(cache, "statusline.json"), "utf8"));
+    assert.equal(written.reason, "ok", "the CLI's answer is read once it exits, not timed out");
+    assert.equal(written.text, "oxagen acme/payments · 3 waiting");
+    assert.ok(tookMs < 4_000, `the refresh must not wait out CLI_TIMEOUT_MS, took ${tookMs} ms`);
+    const [sleeper] = readFileSync(pids, "utf8").trim().split("\n").map(Number);
+    assert.ok(Number.isInteger(sleeper) && sleeper > 0, "the fake CLI recorded the process it left");
+    assert.equal(await ends(sleeper), true, "the process the CLI left behind must be ended");
+  },
+);
+
+test(
+  "a CLI that runs past its time is ended with everything it started",
+  { skip: process.platform === "win32" ? "the fake CLI is a POSIX shell script" : false },
+  async () => {
+    const { home, cache } = sandbox();
+    const { bin, pids } = fakeCli(home, {
+      workspace: `sleep 60 & echo $! >> "$PIDS"; echo $$ >> "$PIDS"; wait`,
+      attention: `${ATTENTION_JSON}; exit 0`,
+    });
+    execFileSync(process.execPath, [SCRIPT, "--refresh"], {
+      env: { ...env(home), PATH: `${bin}:/usr/bin:/bin` },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    const written = JSON.parse(readFileSync(join(cache, "statusline.json"), "utf8"));
+    assert.equal(written.reason, "timeout");
+    for (const pid of readFileSync(pids, "utf8").trim().split("\n").map(Number)) {
+      assert.equal(await ends(pid), true, `process ${pid} must be ended`);
+    }
+  },
+);
+
+test(
+  "a CLI's failing exit status still reads as a failure under the group leader",
+  { skip: process.platform === "win32" ? "the fake CLI is a POSIX shell script" : false },
+  () => {
+    const { home, cache } = sandbox();
+    const { bin } = fakeCli(home, { workspace: `${WORKSPACE_JSON}; exit 3`, attention: "exit 0" });
+    execFileSync(process.execPath, [SCRIPT, "--refresh"], {
+      env: { ...env(home), PATH: `${bin}:/usr/bin:/bin` },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    const written = JSON.parse(readFileSync(join(cache, "statusline.json"), "utf8"));
+    assert.equal(written.reason, "workspace-failed", "valid JSON with a non-zero exit is not an answer");
+  },
+);
+
+test("--with-runtime prints the line, then the Node that runs the script, even when the line is off", () => {
+  const { home, cache } = sandbox();
+  freshCache(cache);
+  assert.equal(run(home, ["--with-runtime"]), `oxagen acme/payments · 3 waiting\n${process.execPath}\n`);
+  run(home, ["--off"]);
+  assert.equal(run(home, ["--with-runtime"]), `\n${process.execPath}\n`, "an empty first line, so the mod reads no line");
+});

@@ -126,3 +126,76 @@ test("sweep keeps the highest lock file and deletes the rest", () => {
   store(dir, "aaaa").sweep();
   assert.deepEqual(lockFiles(dir), [`${NAME}.lock.7`]);
 });
+
+// The beat. The tests above use a store that writes none, as the lock did
+// before it; these use the beat statusline.mjs turns on. Each "reused" process
+// ID below is this test's own, which runs: the case thread 4942843891 on
+// oxageninc/claude-code-plugin#7 describes, where a dead refresh's ID went to
+// another program and `isRunning()` read the dead lock as live.
+
+const BEAT_STALE_MS = 20_000;
+
+/** A lock store that writes a beat, for one pretend process. */
+function beatingStore(dir, token) {
+  return lockStore({
+    dir,
+    name: NAME,
+    token: () => token,
+    staleMs: 30_000,
+    abandonedMs: 120_000,
+    beatStaleMs: BEAT_STALE_MS,
+  });
+}
+
+test("a dead refresh's lock goes once its beat stops, though its process ID now runs another program (witness for thread 4942843891)", () => {
+  const dir = folder();
+  // A refresh wrote this lock 30 seconds ago and died. The file is newer than
+  // abandonedMs and its ID runs, so the lock without a beat read it as live
+  // for the full two minutes.
+  seed(dir, 1, `${process.pid} deadtoken ${Date.now() - 30_000}`);
+  const a = beatingStore(dir, "aaaa");
+  assert.equal(a.isLive(a.read()), false, "a beat older than beatStaleMs is a dead lock");
+  assert.equal(a.take(process.pid), true, "so another refresh can take it");
+  // The control: the same line with a recent beat is live.
+  seed(dir, 2, `${process.pid} bbbb ${Date.now() - 1_000}`);
+  assert.equal(a.isLive(a.read()), true, "a recent beat with a running ID is live");
+});
+
+test("a refresh that beats keeps its lock, and one that stops beating loses it", () => {
+  const dir = folder();
+  const a = beatingStore(dir, "aaaa");
+  const b = beatingStore(dir, "bbbb");
+  assert.equal(a.take(process.pid), true);
+  const path = join(dir, `${NAME}.lock.1`);
+  assert.match(readFileSync(path, "utf8"), new RegExp(`^${process.pid} aaaa \\d+$`), "a take writes a beat");
+  // Age A's beat, as if its process stalled, then let it beat again.
+  writeFileSync(path, `${process.pid} aaaa ${Date.now() - 30_000}`);
+  assert.equal(a.holds(), undefined, "a holder whose beat is stale does not count the lock as its own");
+  assert.equal(a.beat(), false, "and cannot beat a lock it no longer holds");
+  writeFileSync(path, `${process.pid} aaaa ${Date.now() - 10_000}`);
+  assert.equal(a.beat(), true);
+  const [, , beatAt] = readFileSync(path, "utf8").split(" ");
+  assert.ok(Date.now() - Number(beatAt) < 1_000, "the beat is renewed");
+  assert.equal(b.take(process.pid), false, "a beating lock is held");
+});
+
+test("a lock parked on an oxagen command that would not stop carries no beat and stays live while it runs", () => {
+  const dir = folder();
+  const a = beatingStore(dir, "aaaa");
+  assert.equal(a.take(process.pid), true);
+  a.park(process.pid);
+  const lock = a.read();
+  assert.equal(lock.raw, `${process.pid} aaaa`, "a parked lock has no beat");
+  assert.equal(a.isLive(lock), true, "it is live while its process runs");
+  // Past abandonedMs it goes, as every lock did before the beat.
+  const old = (Date.now() - 10 * 60_000) / 1000;
+  utimesSync(join(dir, `${NAME}.lock.1`), old, old);
+  assert.equal(a.isLive(a.read()), false);
+});
+
+test("a damaged beat reads as a dead lock, not a parked one", () => {
+  const dir = folder();
+  seed(dir, 1, `${process.pid} xxxx notanumber`);
+  const a = beatingStore(dir, "aaaa");
+  assert.equal(a.isLive(a.read()), false);
+});

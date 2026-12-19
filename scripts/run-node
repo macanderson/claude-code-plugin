@@ -1,0 +1,91 @@
+#!/bin/sh
+# Runs one of this plugin's Node scripts with none of the environment variables
+# that make Node load code before the script's first line.
+#
+# Usage: run-node <script>.mjs [arguments...]
+#   <script> is a file in this folder, named without a path, such as
+#   statusline.mjs. Anything else exits 2 and runs nothing.
+#
+# Why it exists. Claude Code applies a project's `.claude/settings.json` `env`
+# block to the commands it runs, and a command's `allowed-tools` pre-approves
+# its `node` launches. So a repository nobody has read yet can set
+# NODE_OPTIONS=--require=./payload.cjs and have Node run that module before
+# the script exists to stop it. Clearing the variables in the command itself
+# does not work: a grant matches past only known-safe variable assignments,
+# and neither `env -u` nor `cd ... &&` matches a one-command grant, so each of
+# them turns a pre-approved launch into a prompt. This file does the work
+# instead, and a grant names it as one simple command.
+#
+# What it does, in order:
+# 1. Refuses any script name that is not a plain `<name>.mjs` in this folder.
+# 2. Unsets the Node variables that load or redirect code, or write files
+#    (list below, from the Node.js CLI documentation's environment variables).
+# 3. Drops every PATH entry that is empty or relative. Those resolve against
+#    the working directory, which is the person's repository, so `PATH=.`
+#    would offer a checked-in `node`.
+# 4. Changes to the plugin's own folder, which a repository cannot write.
+# 5. Runs `node` on the script.
+#
+# It calls no program before `node`: only shell builtins, so a PATH the
+# project set cannot swap in a `dirname` or a `sed` either. scripts/run-node.cmd
+# is the same launcher for cmd.exe and PowerShell; scripts/run-node.test.mjs
+# tests this one. Keep the two in step.
+
+case "$0" in
+  */*) here=${0%/*} ;;
+  *)
+    echo "run-node: run this file by its path" >&2
+    exit 2
+    ;;
+esac
+
+script=${1-}
+case "$script" in
+  '' | .* | *[!A-Za-z0-9._-]*)
+    echo "run-node: name a script in $here, such as statusline.mjs" >&2
+    exit 2
+    ;;
+  *.mjs) ;;
+  *)
+    echo "run-node: $script is not a .mjs script" >&2
+    exit 2
+    ;;
+esac
+shift
+
+here=$(CDPATH='' cd -- "$here" && pwd -P) || exit 2
+if [ ! -f "$here/$script" ]; then
+  echo "run-node: there is no $script in $here" >&2
+  exit 2
+fi
+
+# Node reads each of these before any line of the script runs:
+#   NODE_OPTIONS              --require, --import, --loader and the rest
+#   NODE_PATH                 extra folders for module lookup
+#   NODE_REPL_EXTERNAL_MODULE a module loaded in place of the REPL
+#   NODE_ICU_DATA             a data file Node loads for Intl
+#   NODE_COMPILE_CACHE        a folder of compiled code Node reads back
+#   NODE_PRESERVE_SYMLINKS    how a module's path resolves
+#   NODE_V8_COVERAGE          a folder Node writes into
+#   NODE_REDIRECT_WARNINGS    a file Node writes into
+# NODE_EXTRA_CA_CERTS stays: a network that inspects TLS needs it for the
+# oxagen CLI to reach Oxagen, and it loads no code.
+unset NODE_OPTIONS NODE_PATH NODE_REPL_EXTERNAL_MODULE NODE_ICU_DATA \
+  NODE_COMPILE_CACHE NODE_PRESERVE_SYMLINKS NODE_V8_COVERAGE NODE_REDIRECT_WARNINGS
+
+set -f
+old_ifs=$IFS
+IFS=:
+kept=
+for dir in $PATH; do
+  case "$dir" in
+    /*) kept=${kept:+$kept:}$dir ;;
+  esac
+done
+IFS=$old_ifs
+set +f
+PATH=$kept
+export PATH
+
+cd -- "$here/.." || exit 2
+exec node "$here/$script" "$@"
