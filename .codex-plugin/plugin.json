@@ -29,6 +29,8 @@
     "developerName": "Oxagen",
     "category": "Developer Tools",
     "websiteURL": "https://oxagen.sh",
+    "logo": "./assets/icon-light.png",
+    "logoDark": "./.claude-plugin/icon.png",
     "defaultPrompt": [
       "Set up Oxagen on this machine.",
       "Which steering records apply to this repository?"
