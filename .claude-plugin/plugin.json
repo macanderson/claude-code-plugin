@@ -11,6 +11,7 @@
   "homepage": "https://oxagen.sh",
   "repository": "https://github.com/oxageninc/claude-code-plugin",
   "license": "MIT",
+  "icon": "./.claude-plugin/icon.png",
   "keywords": [
     "oxagen",
     "agent-governance",

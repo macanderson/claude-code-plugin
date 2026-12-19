@@ -7,6 +7,14 @@ the parent platform release.
 
 ## [Unreleased]
 
+### Added
+- The plugin has an icon: Oxagen's app icon from `oxageninc/brand`, at
+  `.claude-plugin/icon.png` (512 px, soot) and `assets/icon-light.png` (bone).
+  `icon` in `.claude-plugin/plugin.json` names it for Claude Code's plugin
+  directory, and `interface.logo` and `interface.logoDark` in
+  `.codex-plugin/plugin.json` name the two for Codex. The plugin's behavior
+  does not change, so the version stays at 1.5.1.
+
 ## [1.5.1] — 2026-12-18
 
 ### Changed
