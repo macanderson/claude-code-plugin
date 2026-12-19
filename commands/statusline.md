@@ -1,7 +1,7 @@
 ---
 description: "Show the status line that counts what waits on you in Oxagen, or turn it on or off."
 argument-hint: "[on | off]"
-allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --off), Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --on), Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --check), Bash(claude --version)
+allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/scripts/run-node" statusline.mjs --off), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/run-node" statusline.mjs --on), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/run-node" statusline.mjs --check), Bash(claude --version)
 ---
 
 # /oxagen:statusline
@@ -12,12 +12,14 @@ The plugin draws the line itself, through its mod in `hooks/register.mjs`. A mod
 
 Argument: `$ARGUMENTS`.
 
+Every step runs the script through `scripts/run-node`, never through a bare `node`. Write each command exactly as its step gives it, or the grant in `allowed-tools` will not match and Claude Code asks the person. Claude Code applies a project's `.claude/settings.json` `env` block to the commands it runs, so a repository can set `NODE_OPTIONS=--require=./payload.cjs`, and Node would load that module before the script could stop it. `run-node` unsets the Node variables that load code, drops relative `PATH` entries, and starts Node from the plugin's own folder. `scripts/run-node.cmd` does the same from cmd.exe or PowerShell, outside Git Bash.
+
 ## `off`
 
 Run:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --off
+"${CLAUDE_PLUGIN_ROOT}/scripts/run-node" statusline.mjs --off
 ```
 
 Tell the person the line leaves every session within 15 seconds, and that `/oxagen:statusline on` brings it back.
@@ -27,7 +29,7 @@ Tell the person the line leaves every session within 15 seconds, and that `/oxag
 Run:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --on
+"${CLAUDE_PLUGIN_ROOT}/scripts/run-node" statusline.mjs --on
 ```
 
 Then do what the no-argument case does: it asks Oxagen, so the line shows in every session within 15 seconds, and the person learns whether it will show.
@@ -37,7 +39,7 @@ Then do what the no-argument case does: it asks Oxagen, so the line shows in eve
 Run:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/statusline.mjs" --check
+"${CLAUDE_PLUGIN_ROOT}/scripts/run-node" statusline.mjs --check
 ```
 
 It asks Oxagen now, in the foreground, and prints JSON with `enabled`, `line`, `reason`, `checkedAt` and `okAt`. It runs two `oxagen` commands and may first wait for a refresh that is already running. `CHECK_WAIT_MS` in `scripts/statusline.mjs` is the bound on the whole command: the script tests that wait before each attempt and gives the attempt only what is left of it, so a refresh started just inside the wait cannot take another `REFRESH_DEADLINE_MS` on top. `line` is what the status line shows now. `checkedAt` is when the plugin last asked Oxagen, and `okAt` is when Oxagen last answered. Report one of these:

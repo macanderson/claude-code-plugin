@@ -39,7 +39,8 @@ jobs:
           # hooks/session-start is a file, so the `hooks/session-start/*` this
           # list used to carry expanded to nothing and the hook — the one shell
           # script the plugin ships to every install — was never parsed here.
-          for f in scripts/watch-run scripts/*.sh hooks/session-start; do
+          # scripts/run-node is the launcher /oxagen:statusline's grants name.
+          for f in scripts/watch-run scripts/run-node scripts/*.sh hooks/session-start; do
             [ -f "$f" ] || continue
             case "$f" in *.cmd) continue ;; esac
             head -n1 "$f" | grep -qE '^#!.*(ba)?sh' || continue

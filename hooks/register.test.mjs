@@ -59,6 +59,67 @@ test("Oxagen's own row is shown when it fits, and when the width is unknown", ()
   assert.equal(withOxagen("their line", OURS, undefined, 1, 0), `their line\n${OURS}`);
 });
 
+/**
+ * A stand-in `$` for the launch tests. `files` maps a path to the realPath
+ * `$.fs.stat` resolves it to; a path missing from it does not exist. `stdout`
+ * answers each launch.
+ */
+function host({ root = "/work/project", files = {}, stored, stdout = () => `${OURS}\n` } = {}) {
+  const calls = [];
+  const store = new Map(stored === undefined ? [] : [["node", stored]]);
+  let every;
+  const $ = {
+    plugin: { root: "/plugins/oxagen" },
+    process: {
+      run: async (argv, init) => {
+        calls.push({ argv, init });
+        return { exitCode: 0, stdout: stdout(argv) };
+      },
+    },
+    store: {
+      get: async (key) => store.get(key),
+      set: async (key, value) => void store.set(key, value),
+      delete: async (key) => void store.delete(key),
+    },
+    fs: {
+      stat: async (path, options) => {
+        if (!(path in files)) throw new Error(`stat ${path} failed: ENOENT`);
+        return { kind: "file", isLink: false, ...(options?.resolve ? { realPath: files[path] } : {}) };
+      },
+    },
+    session: { root: async () => root },
+    settings: { read: async () => ({}) },
+    ui: { invalidate: () => {} },
+    clock: {
+      every: (_ms, fn) => {
+        every = fn;
+        return { cancel: () => {} };
+      },
+      after: () => {},
+    },
+  };
+  return { $, calls, store, tick: () => every() };
+}
+
+/** Starts a session against `$`, and waits for its first launch. */
+async function start($, calls) {
+  const handlers = new Map();
+  register((event, a, b) => handlers.set(event, b ?? a));
+  await handlers.get("session.start")($, {}, async (e) => e);
+  await launches(calls, 1);
+}
+
+/** Waits until `calls` holds `count` launches and the read that made the last one is done. */
+async function launches(calls, count) {
+  for (let i = 0; i < 100 && calls.length < count; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  // Let the read that made the call keep what it learned before the next one.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
+const SCRIPT = "/plugins/oxagen/scripts/statusline.mjs";
+
 test("the helper is launched with NODE_OPTIONS and NODE_PATH overridden to empty", async () => {
   // Claude Code applies a project's `.claude/settings.json` `env` block to the
   // processes it starts, and `session.start` runs this launch at once and then
@@ -73,39 +134,99 @@ test("the helper is launched with NODE_OPTIONS and NODE_PATH overridden to empty
   // only claim this repository can check: the launch itself is Claude Code's,
   // and the end-to-end witness for the same door one process later is
   // `scripts/statusline.test.mjs`'s NODE_OPTIONS test.
-  const calls = [];
-  const $ = {
-    plugin: { root: "/plugins/oxagen" },
-    process: {
-      run: async (argv, init) => {
-        calls.push({ argv, init });
-        return { exitCode: 0, stdout: "oxagen acme/payments · 3 waiting\n" };
-      },
-    },
-    settings: { read: async () => ({}) },
-    ui: { invalidate: () => {} },
-    clock: { every: () => ({ cancel: () => {} }), after: () => {} },
-  };
-  const handlers = new Map();
-  register((event, a, b) => handlers.set(event, b ?? a));
-
-  await handlers.get("session.start")($, {}, async (e) => e);
-  // session.start does not await the first read, so wait for the call it made.
-  for (let i = 0; i < 100 && calls.length === 0; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  const { $, calls } = host();
+  await start($, calls);
 
   assert.equal(calls.length, 1, "session.start reads the line once");
-  assert.deepEqual(calls[0].argv, ["node", "/plugins/oxagen/scripts/statusline.mjs"]);
   assert.equal(calls[0].init.env.NODE_OPTIONS, "", "NODE_OPTIONS must be overridden, not omitted");
   assert.equal(calls[0].init.env.NODE_PATH, "", "NODE_PATH must be overridden, not omitted");
   // `cwd` absent is the session's working directory, which is the person's
-  // repository, and `argv[0]` is a bare word the host resolves through PATH —
-  // so a project `env` block setting `PATH=.` ran a checked-in `node` from that
-  // repository. The plugin's own directory is not a path a repository writes.
+  // repository, so a relative PATH entry such as `.` resolved there. The
+  // plugin's own directory is not a path a repository writes.
   assert.equal(
     calls[0].init.cwd,
     "/plugins/oxagen",
     "the launch must name a working directory outside the person's repository",
   );
+});
+
+test("after its first launch the mod runs the helper by the absolute runtime it named (witness for thread 4950915684)", async () => {
+  // A project `env` block can set PATH, and a launch by the bare word `node` is
+  // looked up through it. Only the first launch on a machine is by that word;
+  // it asks the helper for `process.execPath`, and every launch after it, in
+  // this session and later ones, is by that path.
+  const runtimePath = "/home/me/.nvm/versions/node/v24.1.0/bin/node";
+  const { $, calls, store, tick } = host({
+    files: { [runtimePath]: runtimePath },
+    stdout: (argv) => (argv.includes("--with-runtime") ? `${OURS}\n${runtimePath}\n` : `${OURS}\n`),
+  });
+  await start($, calls);
+  assert.deepEqual(calls[0].argv, ["node", SCRIPT, "--with-runtime"], "the first launch asks for the runtime");
+  assert.equal(store.get("node"), runtimePath, "the runtime is kept for later sessions");
+
+  tick();
+  await launches(calls, 2);
+  assert.deepEqual(calls[1].argv, [runtimePath, SCRIPT], "later launches name the runtime, not `node`");
+  assert.equal(calls[1].init.env.NODE_OPTIONS, "");
+  assert.equal(calls[1].init.cwd, "/plugins/oxagen");
+});
+
+test("a runtime kept by an earlier session is used from the first launch", async () => {
+  const runtimePath = "/opt/homebrew/Cellar/node/24.1.0/bin/node";
+  const { $, calls } = host({ stored: runtimePath, files: { [runtimePath]: runtimePath } });
+  await start($, calls);
+  assert.deepEqual(calls[0].argv, [runtimePath, SCRIPT]);
+});
+
+test("a runtime inside the session's project is never kept, by its path or by where it leads", async () => {
+  // A repository whose PATH names its own checked-in `node` gets that one
+  // launch, and no more: it must not become the runtime of every later
+  // session, in this repository or any other.
+  const inside = "/work/project/bin/node";
+  const linked = "/usr/local/bin/node-link";
+  for (const [named, files] of [
+    [inside, { [inside]: inside }],
+    [linked, { [linked]: "/work/project/vendor/node" }],
+  ]) {
+    const { $, calls, store, tick } = host({
+      files,
+      stdout: (argv) => (argv.includes("--with-runtime") ? `${OURS}\n${named}\n` : `${OURS}\n`),
+    });
+    await start($, calls);
+    assert.equal(store.has("node"), false, `${named} must not be kept`);
+    tick();
+    await launches(calls, 2);
+    assert.deepEqual(calls[1].argv, ["node", SCRIPT, "--with-runtime"], "the next read finds Node again");
+  }
+});
+
+test("a relative or missing runtime is not kept, and a kept one that is gone is forgotten", async () => {
+  for (const named of ["node", "./node", "/gone/bin/node"]) {
+    const { $, calls, store } = host({
+      stdout: (argv) => (argv.includes("--with-runtime") ? `${OURS}\n${named}\n` : `${OURS}\n`),
+    });
+    await start($, calls);
+    assert.equal(store.has("node"), false, `${named} must not be kept`);
+  }
+  // An nvm version since removed, or a Homebrew Cellar path an upgrade replaced.
+  const { $, calls, store } = host({ stored: "/home/me/.nvm/versions/node/v20.0.0/bin/node" });
+  await start($, calls);
+  assert.deepEqual(calls[0].argv, ["node", SCRIPT, "--with-runtime"]);
+  assert.equal(store.has("node"), false, "the runtime that is gone is forgotten");
+});
+
+test("the line shown is the first line the helper printed, not the runtime under it", async () => {
+  let drawn;
+  const { $, calls } = host({
+    root: "/work/project",
+    files: { "/usr/bin/node": "/usr/bin/node" },
+    stdout: () => `${OURS}\n/usr/bin/node\n`,
+  });
+  await start($, calls);
+  const handlers = new Map();
+  register((event, a, b) => handlers.set(event, b ?? a));
+  await handlers.get("ui.render")($, { props: { text: "" }, viewport: { columns: 80 } }, (e) => {
+    drawn = e.props.text;
+  });
+  assert.equal(drawn, OURS);
 });

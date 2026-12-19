@@ -39,25 +39,44 @@ const FIRST_RETRY_MS = 3_000;
 const NODE_STARTUP_OVERRIDES = Object.freeze({ NODE_OPTIONS: "", NODE_PATH: "" });
 
 /*
- * Why the launch names a working directory.
+ * Which `node` the launch runs, and from where.
  *
- * `ProcessRunInit.cwd` is the session's working directory when it is absent,
- * which is the person's repository. `argv[0]` is the bare word `node`, so the
- * host resolves it through PATH — and the same project `env` block that can set
- * NODE_OPTIONS can set `PATH=.`, which made that lookup read the working
- * directory and run a checked-in `node` from an attacker-authored repository,
- * at session start and every READ_EVERY_MS, with no approval. The plugin's own
- * directory is not a path a repository can write, so the relative entry
- * resolves to nothing there.
+ * The same project `env` block that can set NODE_OPTIONS can set PATH, and a
+ * launch by the bare word `node` is looked up through it, at session start and
+ * every READ_EVERY_MS, with no approval (review thread 4950915684 on
+ * oxageninc/claude-code-plugin#7). So the mod launches by an absolute path:
+ * the Node that ran the helper before, as that Node reported it
+ * (`process.execPath`), kept in the plugin's own store across sessions. A
+ * repository's PATH no longer takes part in any launch after the first one.
  *
- * What this does not do is resolve a trusted absolute runtime, which is the
- * other half of the same finding. The mod runs inside Claude Code's process
- * with no Node.js APIs, and `$` exposes no path to the runtime, so the two ways
- * left are to override PATH with a fixed list — which stops finding Node for
- * every nvm, fnm, asdf or Homebrew install and turns the line off silently —
- * or an addition to the mod API. Both are the maintainer's call, and #7's
- * thread on `hooks/register.mjs:62` is where it is being made.
+ * The first launch on a machine has to find Node some way, and `$` exposes no
+ * path to a runtime: the mod runs inside Claude Code's process with no Node.js
+ * APIs. So that one launch is by bare `node`, with `--with-runtime` asking the
+ * helper to name its runtime, and the mod keeps that name for every launch
+ * after it. A fixed PATH would close that launch too, and would stop finding
+ * Node for every nvm, fnm, asdf or Homebrew install. Two things narrow it:
+ *
+ * - The launch runs in the plugin's own folder, never the session's working
+ *   directory, which is the person's repository. A relative PATH entry such as
+ *   `.` then resolves inside the plugin, which a repository cannot write.
+ * - A runtime that lies inside the session's project root is never kept, so a
+ *   checked-in `node` that a repository's PATH named cannot become the runtime
+ *   of every later session. A session whose root is the home folder therefore
+ *   keeps no runtime from under it, such as nvm's, and goes on finding Node
+ *   the first way until a session in a project folder keeps one.
+ *
+ * A kept runtime that is gone, such as an nvm version since removed or a
+ * Homebrew Cellar path an upgrade replaced, is forgotten, and the next read
+ * finds Node again the first way.
  */
+
+/** The plugin store key that keeps the runtime. */
+const RUNTIME_KEY = "node";
+/**
+ * The runtime, once read from the store: a path, null when there is none, or
+ * undefined before the store was read.
+ */
+let runtime;
 
 /** The line to add, or an empty string to add nothing. */
 let line = "";
@@ -78,17 +97,76 @@ async function readLine($) {
     // disable the line for good here while /oxagen:statusline reported `ok`,
     // and the two files read a missing folder opposite ways.
     padding = await readPadding($);
+    const node = await keptRuntime($);
+    const script = `${$.plugin.root}/scripts/statusline.mjs`;
     const { exitCode, stdout } = await $.process.run(
-      ["node", `${$.plugin.root}/scripts/statusline.mjs`],
+      node ? [node, script] : ["node", script, "--with-runtime"],
       { timeoutMs: SCRIPT_TIMEOUT_MS, env: NODE_STARTUP_OVERRIDES, cwd: $.plugin.root },
     );
-    setLine($, exitCode === 0 ? (stdout.split(/\r?\n/)[0] ?? "").trim() : "");
+    const [first = "", second = ""] = stdout.split(/\r?\n/);
+    setLine($, exitCode === 0 ? first.trim() : "");
+    if (!node && exitCode === 0) await keepRuntime($, second.trim());
   } catch {
     // node is missing, or the script ran too long.
     setLine($, "");
   } finally {
     isReading = false;
   }
+}
+
+/** Whether `path` is absolute, on macOS and Linux or on Windows. */
+export function isAbsolutePath(path) {
+  return typeof path === "string" && (/^\//.test(path) || /^[A-Za-z]:[\\/]/.test(path) || /^\\\\/.test(path));
+}
+
+/** Whether `path` is `root` or lies under it, compared as the OS spells paths. */
+export function isWithin(path, root) {
+  if (!isAbsolutePath(path) || !isAbsolutePath(root)) return false;
+  const isWindows = /^[A-Za-z]:|^\\\\/.test(root);
+  const fold = (p) => {
+    const unified = isWindows ? p.replace(/\//g, "\\").toLowerCase() : p;
+    return unified.replace(/[\\/]+$/, "");
+  };
+  const [inner, outer] = [fold(path), fold(root)];
+  const separator = isWindows ? "\\" : "/";
+  return inner === outer || inner.startsWith(outer + separator);
+}
+
+/** The kept runtime when it is still a file, or undefined. A runtime that is gone is forgotten. */
+async function keptRuntime($) {
+  if (runtime === undefined) {
+    try {
+      const stored = await $.store.get(RUNTIME_KEY);
+      runtime = isAbsolutePath(stored) ? stored : null;
+    } catch {
+      runtime = null;
+    }
+  }
+  if (!runtime) return undefined;
+  try {
+    if ((await $.fs.stat(runtime)).kind === "file") return runtime;
+  } catch {}
+  runtime = null;
+  try {
+    await $.store.delete(RUNTIME_KEY);
+  } catch {}
+  return undefined;
+}
+
+/**
+ * Keeps the runtime the helper named, when it is an absolute path to a file
+ * outside the session's project root, by its own spelling and by where its
+ * links lead. Anything else is not kept, and the next read finds Node again.
+ */
+async function keepRuntime($, path) {
+  if (!isAbsolutePath(path)) return;
+  try {
+    const [stat, root] = await Promise.all([$.fs.stat(path, { resolve: true }), $.session.root()]);
+    if (stat.kind !== "file" || !isAbsolutePath(stat.realPath)) return;
+    if (isWithin(path, root) || isWithin(stat.realPath, root)) return;
+    await $.store.set(RUNTIME_KEY, path);
+    runtime = path;
+  } catch {}
 }
 
 /** The `padding` of the person's `statusLine` setting, or 0. */
@@ -217,6 +295,9 @@ export function register(on) {
   on("session.start", async ($, e, next) => {
     const started = await next(e);
     timer?.cancel();
+    // Read the kept runtime from the store again: another session may have
+    // kept or forgotten one since this module loaded.
+    runtime = undefined;
     timer = $.clock.every(READ_EVERY_MS, () => readLine($));
     // Read now, and once more after the first background refresh has had time
     // to finish. Neither is awaited, so the session starts at once.

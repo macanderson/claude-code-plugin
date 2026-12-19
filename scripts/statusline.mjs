@@ -29,6 +29,11 @@
 //   node statusline.mjs --on        show the line
 //   node statusline.mjs --off       hide the line
 //
+// --with-runtime, in the print mode, prints the absolute path of the Node that
+// runs this script on a second line, after the line itself (empty or not).
+// The mod asks for it once, from the one launch it has to make by a bare
+// `node`, and launches by that path from then on (see hooks/register.mjs).
+//
 // --data-dir <path> names the folder that keeps the on or off choice. Without
 // it the choice sits beside the cache, in the folder this script resolves on
 // every platform by itself. No environment variable moves it: the mod and
@@ -73,6 +78,14 @@ const STALE_LOCK_MS = 30_000;
  * process ID runs: that ID may belong to another program by now.
  */
 const ABANDONED_LOCK_MS = 2 * 60_000;
+/** How often a refresh writes a new beat into the lock it holds. */
+const HEARTBEAT_MS = 5_000;
+/**
+ * A lock whose last beat is this old belongs to a refresh that died, whatever
+ * now runs under its process ID. Four beats, so a slow machine misses some
+ * before the lock goes, and still well inside ABANDONED_LOCK_MS.
+ */
+const BEAT_STALE_MS = 4 * HEARTBEAT_MS;
 /** The longest a count shows after Oxagen last answered. */
 const SHOW_FOR_MS = 10 * 60_000;
 /** How long --check waits for another refresh to give up the lock. */
@@ -308,6 +321,7 @@ const lock = lockStore({
   token: () => lockToken,
   staleMs: STALE_LOCK_MS,
   abandonedMs: ABANDONED_LOCK_MS,
+  beatStaleMs: BEAT_STALE_MS,
   fileMode: FILE_MODE,
 });
 
@@ -384,6 +398,41 @@ function findCli() {
   return undefined;
 }
 
+/**
+ * The shell that leads each oxagen command's process group on macOS and Linux.
+ * It runs the command with stdin closed and without the status pipe, writes
+ * the command's exit status to that pipe (fd 3), then waits on its own stdin.
+ * Nothing writes to that stdin: the shell runs until `endGroup()` kills it, or
+ * until this process exits and the pipe closes.
+ *
+ * Why a shell sits between this script and the CLI. A descendant the CLI
+ * started can outlive it and hold its stdout open, and the only safe way to end
+ * such a descendant is to signal its process group while the group's leader
+ * still runs: once Node reaps a leader, its ID is free for the OS to hand to
+ * an unrelated process, and `kill(-pid)` could reach that process. When the
+ * CLI itself led the group, Node reaped it the moment it exited, so a
+ * descendant that outlived it was left running (review thread 4942788193 on
+ * oxageninc/claude-code-plugin#7). This leader does not exit on its own, so
+ * the script always learns the CLI's status, and ends the group, while the
+ * leader runs. `/bin/sh` by its absolute path, so no PATH entry chooses it.
+ */
+const GROUP_LEADER = '"$@" </dev/null 3>&-; echo "$?" >&3; exec 3>&-; read -r _ || :';
+
+/**
+ * Ends a command's process group while its leader still runs, and only then.
+ * Returns whether it sent the signal. SIGKILL ends each process even if it
+ * handles SIGTERM.
+ */
+function endGroup(child) {
+  if (IS_WINDOWS || child.exitCode !== null || child.signalCode !== null) return false;
+  try {
+    process.kill(-child.pid, "SIGKILL");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** When this process's oxagen commands must have ended. */
 let deadlineAt = Number.POSITIVE_INFINITY;
 /** The ID of an oxagen process that would not stop, if any. */
@@ -445,8 +494,8 @@ async function runCli(cli, args, env) {
     // PATH, so a bare word let a checked-in `oxagen.cmd` in the person's
     // repository run as them, with this session's environment, on a timer and
     // with no approval. The arguments are fixed words, so they need no quoting.
-    // On macOS and Linux the CLI gets a process group of its own, so the
-    // script can end it and every process it started.
+    // On macOS and Linux the CLI runs under GROUP_LEADER, in a process group of
+    // its own, so the script can end it and every process it started.
     let child;
     try {
       // stdin is closed, not inherited: a CLI that reads stdin would otherwise
@@ -454,15 +503,30 @@ async function runCli(cli, args, env) {
       // seconds and a signed-out machine reported `timeout` instead of hiding
       // the line — which kept the last good count alive for ten more minutes,
       // showing a number that was no longer true.
-      const stdio = ["ignore", "pipe", "pipe"];
+      // On macOS and Linux the leader's own stdin is a pipe it waits on, and
+      // fd 3 is the pipe it reports the CLI's exit status on; GROUP_LEADER
+      // hands the CLI neither.
       child = IS_WINDOWS
-        ? spawn([`"${cli}"`, ...args].join(" "), { env: childEnv, shell: true, windowsHide: true, stdio, cwd })
-        : spawn(cli, args, { env: childEnv, detached: true, stdio, cwd });
+        ? spawn([`"${cli}"`, ...args].join(" "), {
+            env: childEnv,
+            shell: true,
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "pipe"],
+            cwd,
+          })
+        : spawn("/bin/sh", ["-c", GROUP_LEADER, "oxagen", cli, ...args], {
+            env: childEnv,
+            detached: true,
+            stdio: ["pipe", "pipe", "pipe", "pipe"],
+            cwd,
+          });
     } catch {
       resolve({ ok: false });
       return;
     }
     let stdout = "";
+    /** The CLI's exit status as GROUP_LEADER reported it; unset on Windows. */
+    let reported;
     let isSettled = false;
     // Set once the script ends the command, so its exit is not read as a failure.
     let isStopping = false;
@@ -478,9 +542,9 @@ async function runCli(cli, args, env) {
       clearTimeout(timer);
       if (!(await endTree(child, spawn))) stuckPid = child.pid;
       // Stop waiting on its pipes, so a process that outlives the kill cannot
-      // keep this one running.
-      child.stdout.destroy();
-      child.stderr.destroy();
+      // keep this one running. Closing the leader's stdin also lets a leader
+      // the kill missed exit by itself.
+      for (const stream of child.stdio) stream?.destroy();
       child.unref();
       settle(result);
     };
@@ -491,13 +555,35 @@ async function runCli(cli, args, env) {
       if (stdout.length > MAX_OUTPUT_CHARS) stopWith({ overflow: true });
     });
     child.stderr.resume();
+    if (!IS_WINDOWS) {
+      child.stdin.on("error", () => {});
+      const status = child.stdio[3];
+      let text = "";
+      status.setEncoding("utf8");
+      status.on("error", () => {});
+      status.on("data", (chunk) => {
+        text += chunk;
+        if (reported !== undefined || !text.includes("\n")) return;
+        reported = Number.parseInt(text, 10);
+        // The CLI has exited and the leader still runs, so its group ID cannot
+        // belong to anything else: end whatever the CLI left behind. Their
+        // pipes then close, and `close` below reads the answer.
+        endGroup(child);
+      });
+    }
     child.on("error", (error) => {
       if (isStopping) return;
       settle(error?.code === "ENOENT" || error?.code === "EACCES" ? { missing: true } : { ok: false });
     });
     child.on("close", (code) => {
       if (isStopping) return;
-      if (code !== 0) return settle({ ok: false });
+      // On macOS and Linux the leader was killed, so its own exit code says
+      // nothing: the CLI's is the one it reported. A leader that ended without
+      // reporting one was ended by something else, and counts as a failure.
+      // 127 and 126 are how the shell says it could not find or run the CLI.
+      const status = IS_WINDOWS ? code : reported;
+      if (status === 126 || status === 127) return settle({ missing: true });
+      if (status !== 0) return settle({ ok: false });
       try {
         settle({ ok: true, json: JSON.parse(stdout) });
       } catch {
@@ -539,16 +625,10 @@ function endTree(child, spawn) {
     // OS to hand out again. Killing a group by that number could reach an
     // unrelated process, so an exited child is answered before any kill.
     //
-    // What that gives up, stated rather than hidden behind the guard: where the
-    // CLI exits while a descendant still holds its stdout or stderr pipe, this
-    // returns true and nothing kills the descendant — `close` never fires, the
-    // caller times out, and the descendant runs on. The alternative is worse.
-    // Signalling a process group by a reaped leader's PID can reach whatever
-    // the OS handed that number to next, and this script runs on the person's
-    // own machine. So the descendant is left and the pipes are destroyed by the
-    // caller, which at least stops it holding this process open. A real fix
-    // needs the group held open until the kill — a pidfd on Linux, a job object
-    // on Windows — which is more than a status line should carry.
+    // On macOS and Linux the child is GROUP_LEADER, which never exits by
+    // itself while this process runs, so this branch is reached only when
+    // something else killed the leader. Its group then goes unsignalled, which
+    // is the one case left where a descendant can outlive the refresh.
     const hasExited = child.exitCode !== null || child.signalCode !== null;
     if (hasExited) {
       oneEnded();
@@ -582,14 +662,11 @@ function endTree(child, spawn) {
         child.kill();
         oneEnded();
       }
-    } else {
-      // The CLI leads its own process group: end the group. SIGKILL ends each
-      // process even if it handles SIGTERM.
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
+    } else if (!endGroup(child)) {
+      // GROUP_LEADER leads its own process group, and endGroup() ends the
+      // group while the leader runs. Where the signal could not be sent, end
+      // the leader alone.
+      child.kill("SIGKILL");
     }
   });
 }
@@ -703,6 +780,11 @@ async function refresh({ since, isHanded = false, budgetMs = REFRESH_DEADLINE_MS
     if (!isTaken) return "busy";
   }
   deadlineAt = Date.now() + Math.min(REFRESH_DEADLINE_MS, budgetMs);
+  // The beat is what tells a reader this refresh still runs. Without it a
+  // reader asked the OS whether some process held the ID in the lock, and a
+  // reused ID kept a dead refresh's lock live for ABANDONED_LOCK_MS.
+  const heartbeat = setInterval(() => lock.beat(), HEARTBEAT_MS);
+  heartbeat.unref();
   try {
     const previous = readCache();
     const isNewEnough =
@@ -714,9 +796,12 @@ async function refresh({ since, isHanded = false, budgetMs = REFRESH_DEADLINE_MS
     if (!holdsLock()) return "busy";
     return (await writeWhole(CACHE_FILE, `${JSON.stringify(next)}\n`)) ? "written" : "not-saved";
   } finally {
+    clearInterval(heartbeat);
     // An oxagen process that would not stop keeps the lock, so no new refresh
-    // starts until it ends.
-    if (stuckPid) setLockOwner(stuckPid);
+    // starts until it ends. It is parked, with no beat, because nothing beats
+    // for it once this process exits: it stays live while that process runs,
+    // up to ABANDONED_LOCK_MS.
+    if (stuckPid) lock.park(stuckPid);
     else dropLock();
   }
 }
@@ -755,19 +840,35 @@ async function startRefresh() {
   }
 }
 
-/** Prints the cached line, and starts one background refresh when the cache is old. */
-async function printLine(dataDir) {
-  if (!isOn(dataDir)) return;
+/**
+ * Prints the cached line, and starts one background refresh when the cache is
+ * old. With `withRuntime`, a second line names the Node that runs this script.
+ */
+async function printLine(dataDir, withRuntime = false) {
+  let line = "";
+  try {
+    line = await cachedLine(dataDir);
+  } finally {
+    // Printed whatever the first line came to, so the mod learns the runtime
+    // even while the line is off or hidden.
+    if (withRuntime) process.stdout.write(`${line}\n${process.execPath}\n`);
+    else if (line) process.stdout.write(`${line}\n`);
+  }
+}
+
+/** The cached line, or empty; starts one background refresh when the cache is old. */
+async function cachedLine(dataDir) {
+  if (!isOn(dataDir)) return "";
   const now = Date.now();
   const cache = readCache();
   const line = shownLine(cache, now);
-  if (line) process.stdout.write(`${line}\n`);
   // Only the process that takes the lock starts a refresh, so many status
   // lines reading an old cache at once start one background process.
-  if (isFresh(cache, now) || !takeLock()) return;
+  if (isFresh(cache, now) || !takeLock()) return line;
   // Another refresh may have written the cache since it was read above.
   if (isFresh(readCache(), Date.now())) dropLock();
   else await startRefresh();
+  return line;
 }
 
 /** Refreshes now and prints the state as JSON, for /oxagen:statusline. */
@@ -825,6 +926,7 @@ async function main(argv) {
   // choice files, and the toggle silently did nothing. `--data-dir` is passed by
   // neither, so both read the same file unless a person asks otherwise.
   let dataDir;
+  let withRuntime = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     // --data-dir overrides where the on-or-off choice is kept; without it the
@@ -839,10 +941,11 @@ async function main(argv) {
         process.exit(2);
       }
       dataDir = value;
-    } else if (["--refresh", "--check", "--on", "--off"].includes(arg)) mode = arg.slice(2);
+    } else if (arg === "--with-runtime") withRuntime = true;
+    else if (["--refresh", "--check", "--on", "--off"].includes(arg)) mode = arg.slice(2);
     else {
       process.stderr.write(
-        `Unknown argument: ${arg}\nUsage: statusline.mjs [--refresh | --check | --on | --off] [--data-dir <path>]\n`,
+        `Unknown argument: ${arg}\nUsage: statusline.mjs [--refresh | --check | --on | --off] [--with-runtime] [--data-dir <path>]\n`,
       );
       process.exit(2);
     }
@@ -867,7 +970,7 @@ async function main(argv) {
     // Claude Code blanks a status line whose command fails, so the print mode
     // swallows every error and prints nothing instead.
     try {
-      await printLine(dataDir);
+      await printLine(dataDir, withRuntime);
     } catch {}
   }
 }

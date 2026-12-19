@@ -3,8 +3,15 @@
 //
 // The lock is a numbered file, `<name>.lock.<n>`. The file with the highest
 // number is the lock, and every other one is a leftover. It holds
-// "<process ID> <token>" while a refresh holds it, and "free" once that refresh
-// let it go.
+// "<process ID> <token> <beat>" while a refresh holds it, and "free" once that
+// refresh let it go. `<beat>` is when the holder last wrote the file, in
+// milliseconds since the epoch, and a refresh writes it again every few seconds
+// while it runs. A lock whose beat is older than `beatStaleMs` is dead even if
+// a process with its ID runs, so a process ID the OS handed to another program
+// cannot keep a dead refresh's lock looking live (review thread 4942843891 on
+// oxageninc/claude-code-plugin#7). A lock with no beat, "<process ID> <token>",
+// is parked on a process that does not beat: an oxagen command that would not
+// stop. It stays live while that process runs, up to `abandonedMs`.
 //
 // To take the lock, a process reads the highest file, and when it is free or
 // belongs to a refresh that died, creates the next number with `wx`. Creating a
@@ -46,11 +53,17 @@ export function isRunning(pid) {
  * started it. A lock that names no process yet belongs to a refresh that died
  * once it is `staleMs` old. Any lock belongs to a refresh that died once it is
  * `abandonedMs` old, even if a process with its ID runs, since that ID may
- * belong to another program by then.
+ * belong to another program by then. With `beatStaleMs`, every lock this store
+ * writes carries a beat, and a lock whose beat is that old is dead too; without
+ * it, the store writes no beat, as the lock before the beat did.
  */
-export function lockStore({ dir, name, token, staleMs, abandonedMs, fileMode = 0o600 }) {
+export function lockStore({ dir, name, token, staleMs, abandonedMs, beatStaleMs, fileMode = 0o600 }) {
   const pattern = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.lock\\.(\\d{1,15})$`);
   const pathOf = (number) => join(dir, `${name}.lock.${number}`);
+  const isBeating = Number.isFinite(beatStaleMs) && beatStaleMs > 0;
+  /** The line a holder writes: with a beat of now, unless it is parked or the store writes none. */
+  const line = (pid, { isParked = false } = {}) =>
+    isBeating && !isParked ? `${pid} ${token()} ${Date.now()}` : `${pid} ${token()}`;
 
   /** The lock files' numbers, lowest first. */
   function numbers() {
@@ -83,7 +96,7 @@ export function lockStore({ dir, name, token, staleMs, abandonedMs, fileMode = 0
         mtimeMs = statSync(path).mtimeMs;
       } catch (error) {
         if (error?.code === "ENOENT") continue;
-        return { number, path, raw: "", mtimeMs: Date.now(), isFree: false, pid: NaN, token: undefined };
+        return { number, path, raw: "", mtimeMs: Date.now(), isFree: false, pid: NaN, token: undefined, beatAt: undefined };
       }
       let raw = "";
       try {
@@ -91,8 +104,11 @@ export function lockStore({ dir, name, token, staleMs, abandonedMs, fileMode = 0
       } catch (error) {
         if (error?.code === "ENOENT") continue;
       }
-      const [pid, owner] = raw.trim().split(" ");
-      return { number, path, raw, mtimeMs, isFree: raw === FREE, pid: Number(pid), token: owner };
+      const [pid, owner, beat] = raw.trim().split(" ");
+      // A beat that is there but not a number reads as a beat long ago, so a
+      // damaged lock is dead rather than parked.
+      const beatAt = beat === undefined ? undefined : Number.isFinite(Number(beat)) ? Number(beat) : 0;
+      return { number, path, raw, mtimeMs, isFree: raw === FREE, pid: Number(pid), token: owner, beatAt };
     }
     return undefined;
   }
@@ -105,8 +121,21 @@ export function lockStore({ dir, name, token, staleMs, abandonedMs, fileMode = 0
     if (lock.isFree) return false;
     const age = Math.abs(Date.now() - lock.mtimeMs);
     if (age >= abandonedMs) return false;
+    if (isBeatStale(lock)) return false;
     if (Number.isInteger(lock.pid) && lock.pid > 0) return isRunning(lock.pid);
     return age < staleMs;
+  }
+
+  /**
+   * Whether a lock carries a beat that stopped. A refresh that died stops
+   * beating, so its lock goes dead `beatStaleMs` after its last beat, whatever
+   * now holds its process ID. Measured either way, like the age above. A store
+   * that writes no beat reads none either, so a lock some newer copy wrote is
+   * judged as this copy always judged it.
+   */
+  function isBeatStale(lock) {
+    if (!isBeating || lock.beatAt === undefined) return false;
+    return Math.abs(Date.now() - lock.beatAt) >= beatStaleMs;
   }
 
   /** Creates lock file `number` for `pid`, or returns false when it exists. */
@@ -119,7 +148,7 @@ export function lockStore({ dir, name, token, staleMs, abandonedMs, fileMode = 0
       throw error;
     }
     try {
-      writeSync(fd, `${pid} ${token()}`);
+      writeSync(fd, line(pid));
     } finally {
       closeSync(fd);
     }
@@ -168,6 +197,9 @@ export function lockStore({ dir, name, token, staleMs, abandonedMs, fileMode = 0
   function holds() {
     const lock = read();
     if (!lock || lock.isFree || lock.token !== token()) return undefined;
+    // The same two ages `isLive()` reads, so a holder never counts a lock as
+    // its own after another refresh was free to take it over.
+    if (isBeatStale(lock)) return undefined;
     return Math.abs(Date.now() - lock.mtimeMs) < abandonedMs ? lock : undefined;
   }
 
@@ -179,7 +211,36 @@ export function lockStore({ dir, name, token, staleMs, abandonedMs, fileMode = 0
   function setOwner(pid) {
     try {
       const lock = holds();
-      if (lock) writeFileSync(lock.path, `${pid} ${token()}`);
+      if (lock) writeFileSync(lock.path, line(pid));
+    } catch {}
+  }
+
+  /**
+   * Writes a new beat into this process's lock, keeping the process it names.
+   * A refresh calls it every few seconds while it runs. Returns whether it
+   * still holds the lock.
+   */
+  function beat() {
+    try {
+      const lock = holds();
+      if (!lock) return false;
+      writeFileSync(lock.path, line(lock.pid));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Names `pid` as a process that holds the lock but does not beat: an oxagen
+   * command that would not stop, which keeps the lock so no new refresh starts
+   * while it runs. The lock then stays live while that process runs, up to
+   * `abandonedMs`, as every lock did before the beat.
+   */
+  function park(pid) {
+    try {
+      const lock = holds();
+      if (lock) writeFileSync(lock.path, line(pid, { isParked: true }));
     } catch {}
   }
 
@@ -204,5 +265,5 @@ export function lockStore({ dir, name, token, staleMs, abandonedMs, fileMode = 0
   /** Whether a file name is one of this lock's files. */
   const isLockName = (entry) => pattern.test(entry);
 
-  return { read, isLive, take, takeAfter, holds, setOwner, drop, sweep, isLockName };
+  return { read, isLive, take, takeAfter, holds, setOwner, beat, park, drop, sweep, isLockName };
 }
